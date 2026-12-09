@@ -29,6 +29,7 @@ import {
 import { canCreateRule, eventRule, matchingRules, needsTarget, ruleScenes } from "../lib/rules"
 import { FieldLabel } from "./FieldHelp"
 import { rule as validateRule } from "../../../src/config/validation.js"
+import { kindMatches, matchGlob } from "../../../src/config/policy.js"
 
 interface Values {
   id: string
@@ -176,6 +177,12 @@ export function RuleEditor({
     kinds.includes(sample.kind),
   )
   const afterChange = kinds.includes("integrity") && values?.operation !== "native.hook"
+  const shellRestartNeedsTarget =
+    rule?.action === "restart" &&
+    rule.target &&
+    rule.target !== "*" &&
+    kindMatches(rule.kind, "process") &&
+    (!rule.operation || matchGlob(rule.operation, "exec") || matchGlob(rule.operation, "execSync"))
   const defaultFunctions: string[] = ctx.overview?.defaults?.protectTargets ?? []
   const targetPlaceholder = kinds.includes("network")
     ? "https://api.example.com/*"
@@ -483,6 +490,14 @@ export function RuleEditor({
             ]}
           />
         </Form.Item>
+        {shellRestartNeedsTarget && (
+          <Alert
+            type="warning"
+            showIcon
+            title="宿主无法复核依赖完整命令的规则"
+            description="exec 和 execSync 可在工作进程内按命令阻断。需要宿主重建时，请按插件、类型和操作匹配，并检查之前的规则是否依赖命令目标。"
+          />
+        )}
         {!editing && (
           <Form.Item label={<FieldLabel helpKey="rule.order">匹配顺序</FieldLabel>} name="position">
             <Select

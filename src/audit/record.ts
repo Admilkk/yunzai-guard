@@ -1,6 +1,7 @@
 import { copyAuditData } from "./protocol.js"
 import { redactAuditText } from "./redaction.js"
 import { M } from "../shared/messages.js"
+import { auditOverflowDetails } from "./event.js"
 
 type Row = Record<string, unknown>
 const secretKey =
@@ -91,6 +92,7 @@ export function storedAuditRecord(input: unknown): StoredAuditRecord {
         (Number(value.incomplete ?? 0) > 0 ||
           Number(value.unknown ?? 0) > 0 ||
           Number(value.rejected ?? 0) > 0 ||
+          (operation === "audit-overflow" && Boolean(auditOverflowDetails(event?.details))) ||
           value.outcome === "incomplete" ||
           value.outcome === "settled-with-loss"),
     ),

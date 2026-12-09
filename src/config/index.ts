@@ -1,6 +1,15 @@
 import path from "node:path"
 import type { GuardSettings } from "../shared/types.js"
-import { action, boolean, keys, number, object, rule, string } from "./validation.js"
+import {
+  action,
+  boolean,
+  keys,
+  number,
+  object,
+  rule,
+  sandboxWritablePathKey,
+  string,
+} from "./validation.js"
 import { parsePluginSandbox } from "../plugin-sandbox/config.js"
 import { freezeData } from "../protect/objects.js"
 import { newWeakSet, weakSetAdd, weakSetHas } from "../protect/intrinsics.js"
@@ -65,20 +74,10 @@ export function parseSettings(value: unknown): GuardSettings {
       : sandbox.writablePaths
   if (!Array.isArray(writablePaths) || writablePaths.length > 32)
     throw new TypeError(M.config.writablePaths)
-  const writable = writablePaths.map((item, i) => {
-    const name = string(item, `settings.sandbox.writablePaths[${i}]`, 256)
-    if (
-      !/^[\w.-]+(?:\/[\w.-]+)*$/.test(name) ||
-      name.split("/").some(part => part === "." || part === "..") ||
-      /^(?:lib|plugins|node_modules|\.git)(?:\/|$)/.test(name) ||
-      name === "config" ||
-      name === "data/yunzai-guard" ||
-      name.startsWith("data/yunzai-guard/")
-    )
-      throw new TypeError(M.config.unsafeWritablePath(name))
-    return name
-  })
-  if (new Set(writable).size !== writable.length)
+  const writable = writablePaths.map((item, i) =>
+    string(item, `settings.sandbox.writablePaths[${i}]`, 256),
+  )
+  if (new Set(writable.map(item => sandboxWritablePathKey(item))).size !== writable.length)
     throw new TypeError(M.config.writablePathsDuplicate)
   const bwrapPath =
     sandbox.bwrapPath === undefined

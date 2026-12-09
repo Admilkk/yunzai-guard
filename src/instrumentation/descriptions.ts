@@ -1,6 +1,7 @@
 import net from "node:net"
-import { fileURLToPath } from "node:url"
-import type dgram from "node:dgram"
+import type { Agent } from "node:http"
+import { fileURLToPath, urlToHttpOptions } from "node:url"
+import dgram from "node:dgram"
 import { stripGuardExecArgv } from "../runtime/launch.js"
 
 export interface Description {
@@ -11,7 +12,23 @@ export interface Description {
   details?: Record<string, unknown>
 }
 const rawURL = URL
-const requestClass = globalThis.Request
+const assign = Object.assign
+const create = Object.create
+const string = String
+const number = Number
+const own = Object.hasOwn
+const isInteger = Number.isInteger
+const datagramPeer = dgram.Socket.prototype.remoteAddress
+const apply = Reflect.apply
+const socketArgs = (
+  net as typeof net & {
+    _normalizeArgs(args: unknown[]): [Record<string, unknown>, unknown]
+  }
+)._normalizeArgs
+const [normalizedSocketArgs] = Object.getOwnPropertySymbols(socketArgs([]))
+const get = Reflect.get
+type AgentDefaults = Agent & { defaultPort: number; protocol: string }
+const absoluteRequestPath = /^https?:\/\//i
 
 /** 普通 fork 子进程不是宿主 worker，不能继承其握手预加载器。 */
 export function prepareFork(args: unknown[]): unknown[] {
@@ -50,10 +67,9 @@ function networkHost(value: string): string {
 
 /** 规范化端口，无效时返回 default。 */
 function networkPort(value: unknown): string {
-  return (typeof value === "number" && Number.isInteger(value)) ||
-    (typeof value === "string" && /^\d+$/.test(value))
-    ? String(value).slice(0, 8)
-    : "default"
+  if (typeof value !== "number" && (typeof value !== "string" || !value.trim())) return "default"
+  const port = number(value)
+  return isInteger(port) && port >= 0 && port <= 65535 ? string(port) : "default"
 }
 
 /** 匹配与审计均省略 URL 凭据、查询参数及片段。 */
@@ -66,30 +82,88 @@ function urlTarget(input: string | URL, protocol: string): string {
   }
 }
 
-/** 描述 http/https 请求的目标与方法。 */
-export function describeRequest(operation: string, args: unknown[], protocol: string): Description {
+/** 使用 Node 的 URL 转换，再合并调用方选项，供检查和实际请求共用。 */
+export function snapshotRequest(args: unknown[], defaultAgent: Agent, https = false): unknown[] {
   const first = args[0]
-  let options: Record<string, unknown> = {}
-  let url: URL | undefined
-  if (typeof first === "string" || first instanceof rawURL) {
-    try {
-      url = new rawURL(first)
-    } catch {
-      // 策略评估后，保留原 API 对无效输入的处理行为。
-    }
-    if (args[1] && typeof args[1] === "object") options = args[1] as Record<string, unknown>
-  } else if (first && typeof first === "object") options = first as Record<string, unknown>
+  const input = typeof first === "string" ? new rawURL(first) : first
+  const url = input as (URL & { auth?: unknown; path?: unknown }) | undefined
+  let options: Record<string, unknown>
+  let callback = args[1]
+  if (
+    typeof first === "string" ||
+    (url?.href && url.protocol && url.auth === undefined && url.path === undefined)
+  ) {
+    const second = args[1]
+    options = assign(
+      create(null),
+      urlToHttpOptions(url!),
+      typeof second === "function" ? undefined : second,
+    )
+    callback = typeof second === "function" ? second : args[2]
+  } else {
+    options = assign(create(null), input)
+  }
+  if (options.path) options.path = string(options.path)
+  const fallback = ((https ? defaultAgent : options._defaultAgent) || defaultAgent) as AgentDefaults
+  const agent = options.agent as AgentDefaults | false | undefined
+  const effectiveAgent =
+    agent === false || (agent == null && typeof options.createConnection !== "function")
+      ? fallback
+      : agent
+  options.defaultPort ||= (effectiveAgent && effectiveAgent.defaultPort) || 80
+  options.protocol ||= fallback.protocol
+  return [options, callback]
+}
+
+/** 固定 Socket.connect 实际使用的目标字段，保留其余选项的读取语义。 */
+export function snapshotSocket(args: unknown[]): unknown[] {
+  const first = args[0] as Record<PropertyKey, unknown> | undefined
+  const [options, callback] =
+    normalizedSocketArgs && Array.isArray(first) && first[normalizedSocketArgs]
+      ? (first as unknown as ReturnType<typeof socketArgs>)
+      : socketArgs(args)
+  const destination = {
+    __proto__: null,
+    path: options.path,
+    port: options.port,
+    host: options.host,
+  }
+  const snapshot = new Proxy(destination, {
+    get(target, key) {
+      return own(target, key) ? get(target, key) : get(options, key)
+    },
+  })
+  return [snapshot, callback ?? undefined]
+}
+
+/** TLS 的附加选项覆盖位置参数，使用合并结果执行同一次连接。 */
+export function snapshotTls(args: unknown[]): unknown[] {
+  const [options, callback] = socketArgs(args)
+  const extra = args[1] !== null && typeof args[1] === "object" ? args[1] : args[2]
+  const snapshot = assign(create(null), options, extra)
+  return callback ? [snapshot, callback] : [snapshot]
+}
+
+/** 描述已归一化的 http/https 请求的目标与方法。 */
+export function describeRequest(operation: string, args: unknown[], protocol: string): Description {
+  const options = args[0] as Record<string, unknown>
   if (options.socketPath)
     return { kind: "network", operation, target: "unix:socket", details: { transport: "unix" } }
-  const scheme = text(options.protocol, url?.protocol ?? protocol)
-  let host = text(options.hostname, text(options.host, url?.hostname ?? "localhost"))
+  const scheme = text(options.protocol, protocol)
+  let host = networkHost(text(options.hostname, text(options.host, "localhost")))
   if (host.includes(":") && !host.startsWith("[") && net.isIP(host) === 6) host = `[${host}]`
-  const port = options.port ?? url?.port
-  const pathname = text(options.path, url ? `${url.pathname}${url.search}` : "/")
-  const target = urlTarget(
-    `${scheme}//${host}${port ? `:${String(port)}` : ""}${pathname}`,
-    protocol,
-  )
+  const port = networkPort(options.port || options.defaultPort)
+  const path = text(options.path, "/")
+  let pathname = path.startsWith("/") ? path : `/${path}`
+  if (absoluteRequestPath.test(path)) {
+    try {
+      pathname = new rawURL(path).pathname
+    } catch {
+      pathname = "/"
+    }
+  }
+  const authority = urlTarget(`${scheme}//${host}${port === "default" ? "" : `:${port}`}`, protocol)
+  const target = cleanTarget(authority.slice(0, -1) + pathname.split(/[?#]/, 1)[0])
   return {
     kind: "network",
     operation,
@@ -106,12 +180,12 @@ export function describeSocket(operation: string, args: unknown[], protocol: str
   let port: unknown
   if (first && typeof first === "object") {
     const options = first as Record<string, unknown>
-    if (options.path) return { kind: "network", operation, target: "unix:socket" }
-    host = text(options.host, text(options.hostname, "localhost"))
-    port = options.port
-    if (options.socket && !port)
+    if (options.socket && operation === "tls.connect")
       return { kind: "network", operation, target: `${protocol}existing-socket` }
-  } else if (typeof first === "string" && !/^\d+$/.test(first))
+    if (options.path) return { kind: "network", operation, target: "unix:socket" }
+    host = text(options.host, "localhost")
+    port = options.port
+  } else if (typeof first === "string" && !(number(first) >= 0))
     return { kind: "network", operation, target: "unix:socket" }
   else {
     port = first
@@ -127,18 +201,17 @@ export function describeSocket(operation: string, args: unknown[], protocol: str
 
 /** 描述 UDP 发送目标。 */
 export function describeDatagram(socket: dgram.Socket, args: unknown[]): Description {
-  let destination: { address?: string; port?: number } | undefined
+  let destination: { address?: string; port?: unknown } | undefined
   try {
-    destination = socket.remoteAddress()
+    destination = apply(datagramPeer, socket, [])
   } catch {
     // 未连接的 socket 在每次 send 调用中指定目标。
   }
   if (!destination) {
-    const offsetStyle =
-      typeof args[1] === "number" && typeof args[2] === "number" && typeof args[3] === "number"
+    const offsetStyle = args[4] || (args[3] && typeof args[3] !== "function")
     const at = offsetStyle ? 3 : 1
     destination = {
-      port: typeof args[at] === "number" ? args[at] : undefined,
+      port: args[at],
       address: text(args[at + 1], "localhost"),
     }
   }
@@ -186,25 +259,13 @@ export function describeCommand(operation: string, args: unknown[]): Description
   }
 }
 
-/** 描述 fetch 请求的目标与方法。 */
-export function describeFetch(args: unknown[]): Description {
-  const input = args[0]
-  const value =
-    requestClass && input instanceof requestClass
-      ? input.url
-      : typeof input === "string" || input instanceof rawURL
-        ? input
-        : "unknown"
-  const options = args[1] as RequestInit | undefined
+/** 描述 Node 已构造并即将派发的 fetch 请求。 */
+export function describeFetch(origin: string, path: string, method: string): Description {
   return {
     kind: "network",
     operation: "fetch",
-    target: urlTarget(value, "https:"),
-    details: {
-      method: cleanTarget(
-        options?.method ?? (requestClass && input instanceof requestClass ? input.method : "GET"),
-      ).slice(0, 32),
-    },
+    target: urlTarget(origin + path, "https:"),
+    details: { method: cleanTarget(method).slice(0, 32) },
   }
 }
 
@@ -250,12 +311,12 @@ export function describeUrl(operation: string, args: unknown[], protocol: string
 }
 
 /** 文件目标只保留路径文本；句柄、fd 等非路径输入返回 undefined。 */
-export function filePath(value: unknown): string | undefined {
+export function filePath(value: unknown, display = true): string | undefined {
+  const format = (name: string) => (display ? cleanTarget(plainPath(name)) : plainPath(name))
   try {
-    if (typeof value === "string") return cleanTarget(plainPath(value))
-    if (Buffer.isBuffer(value)) return cleanTarget(plainPath(value.toString("utf8")))
-    if (value instanceof rawURL && value.protocol === "file:")
-      return cleanTarget(fileURLToPath(value))
+    if (typeof value === "string") return format(value)
+    if (Buffer.isBuffer(value)) return format(value.toString("utf8"))
+    if (value instanceof rawURL && value.protocol === "file:") return format(fileURLToPath(value))
   } catch {
     // 无效路径交给 fs 自身报错。
   }

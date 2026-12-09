@@ -148,7 +148,7 @@ test("http get and fetch refuse calls and redact authentication and query data",
         namedHttpGet("http://guard-user:guard-secret@127.0.0.1:1/path?token=query-secret#fragment"),
       { code: "GUARD_DENIED" },
     )
-    await assert.rejects(fetch("http://127.0.0.1:1/path?token=fetch-secret"), {
+    await assert.rejects(fetch("http://127.0.0.1:32123/path?token=fetch-secret"), {
       code: "GUARD_DENIED",
     })
     const data = JSON.stringify(events)

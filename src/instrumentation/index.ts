@@ -10,7 +10,12 @@ import diagnostics from "node:diagnostics_channel"
 import { syncBuiltinESMExports } from "node:module"
 import { promisify } from "node:util"
 import { setInterval, clearInterval } from "node:timers"
-import { evaluatePolicy, GuardDeniedError } from "../config/policy.js"
+import {
+  evaluatePolicy,
+  GuardDeniedError,
+  kindMatches,
+  type PolicyDecision,
+} from "../config/policy.js"
 import type { EmitEvent, GuardEvent, GuardSettings } from "../shared/types.js"
 import {
   prepareNodeLaunch,
@@ -23,6 +28,8 @@ import {
   arrayIsArray,
   arraySlice,
   arrayEach,
+  arrayMap,
+  arraySome,
   arrayPush,
   objectCreate,
   objectHasOwn,
@@ -43,14 +50,17 @@ import {
   mapSize,
   mapClear,
 } from "../protect/intrinsics.js"
+import { Paths } from "../protect/paths.js"
 import {
   cleanTarget,
   prepareFork,
+  snapshotRequest,
+  snapshotSocket,
+  snapshotTls,
   describeRequest,
   describeSocket,
   describeDatagram,
   describeCommand,
-  describeFetch,
   describeListen,
   describeDns,
   describeUrl,
@@ -59,6 +69,7 @@ import {
   filePath,
   type Description,
 } from "./descriptions.js"
+import { installFetch } from "./fetch.js"
 import { M } from "../shared/messages.js"
 
 type Callable = (...args: any[]) => any
@@ -120,6 +131,17 @@ function stackPlugin(): string | undefined {
   return undefined
 }
 
+/** 统一调用与后代启动的插件归因。 */
+export function resolvePlugin(contextProvider?: ContextProvider): string {
+  try {
+    const plugin = contextProvider?.() ?? stackPlugin()
+    if (plugin) return cleanTarget(plugin).slice(0, 128)
+  } catch {
+    // 无法读取归因信息时保留未知来源。
+  }
+  return "unknown"
+}
+
 /**
  * 在 app.js 前安装，覆盖 JS 内置调用点及同步后的 ESM 绑定。
  * 原生代码、此前捕获的引用和外部程序不在此钩子的保护范围内。
@@ -137,43 +159,48 @@ export function installInstrumentation(
   let timer: ReturnType<typeof setInterval> | undefined
   const launches = newWeakMap<object, boolean>()
   const recentFiles = newMap<string, number>()
+  const fileTargetRules = arraySome(
+    settings.rules,
+    rule => Boolean(rule.target) && kindMatches(rule.kind, "filesystem"),
+  )
   const spawnOptions = newWeakMap<object, boolean>()
   const nativeLaunches = newWeakMap<object, { options: Container; publishingDepth: number }>()
   let publishingSpawn = 0
 
   /** 上报事件，传输异常不影响业务调用。 */
   function report(event: GuardEvent): void {
+    inside++
     try {
       emit(event)
     } catch {
       // 父进程断连由 worker 生命周期处理，不由这些 API 包装器处理。
+    } finally {
+      inside--
     }
   }
 
   /** 返回当前调用的插件归因，未知时为 unknown。 */
   function attribution(): string {
-    let plugin: string | undefined
-    try {
-      plugin = contextProvider?.() ?? stackPlugin()
-    } catch {
-      plugin = undefined
-    }
-    return plugin ? cleanTarget(plugin).slice(0, 128) : "unknown"
+    return resolvePlugin(contextProvider)
   }
 
   /** 评估事件并上报；非 audit 动作抛出拒绝错误。 */
-  function inspect(description: Description, plugin = attribution()): void {
+  function inspect(
+    description: Description,
+    plugin = attribution(),
+    knownDecision?: PolicyDecision,
+  ): void {
     const event: GuardEvent = {
       kind: description.kind,
       operation: description.operation,
       target: description.target,
       plugin,
     }
-    const decision = evaluatePolicy(settings, event)
+    const { matchedTarget, ...decision } = knownDecision ?? evaluatePolicy(settings, event)
     report({
       ...event,
       ...decision,
-      target: cleanTarget(description.auditTarget ?? description.target),
+      target: cleanTarget(description.auditTarget ?? matchedTarget ?? description.target),
       timestamp: timestamp(),
       details: {
         ...description.details,
@@ -232,20 +259,15 @@ export function installInstrumentation(
     if (typeof original !== "function") return
     const { rejects = false, prepare: prepareArgs, snapshot: snapshotArgs, check } = options
     const invoke = (thisArg: unknown, args: unknown[], callable = original): unknown => {
-      if (snapshotArgs) args = snapshotArgs(args)
+      if (snapshotArgs && !disposed) args = snapshotArgs(args)
       check?.(args)
       if (inside || disposed)
         return apply(callable, thisArg, prepareArgs ? prepareArgs(args) : args)
-      inside++
       try {
-        try {
-          inspect(describe(thisArg, args))
-        } catch (error) {
-          if (rejects) return promiseReject(error)
-          throw error
-        }
-      } finally {
-        inside--
+        inspect(describe(thisArg, args))
+      } catch (error) {
+        if (rejects) return promiseReject(error)
+        throw error
       }
       // 原生 API 可能同步调用用户回调，例如自定义 DNS 查询。
       // 这些回调仍须监控，不能将整个原生调用都视为可信。
@@ -297,6 +319,7 @@ export function installInstrumentation(
     key: PropertyKey,
     name: string,
     describe: (args: unknown[]) => Description,
+    snapshot?: (args: unknown[]) => unknown[],
   ): void {
     const current = descriptor(container, key)
     if (!current) return
@@ -311,12 +334,7 @@ export function installInstrumentation(
       })
     const check = (args: unknown[]) => {
       if (inside || disposed) return
-      inside++
-      try {
-        inspect(describe(args))
-      } finally {
-        inside--
-      }
+      inspect(describe(args))
     }
     replace(
       container,
@@ -325,11 +343,13 @@ export function installInstrumentation(
       new Proxy(target, {
         /** 构造前检查。 */
         construct(target, args, newTarget) {
+          if (snapshot && !disposed) args = snapshot(args)
           check(args)
           return construct(target, args, newTarget)
         },
         /** 直接调用前检查。 */
         apply(target, thisArg, args) {
+          if (snapshot && !disposed) args = snapshot(args)
           check(args)
           return apply(target, thisArg, args)
         },
@@ -337,33 +357,49 @@ export function installInstrumentation(
     )
   }
 
-  /** 按 monitor.files 记录业务文件访问。 */
+  /** 两端分别执行首条匹配规则。观察档位只影响普通审计记录。 */
   function observeFile(operation: string, target: unknown, write: boolean, source?: unknown): void {
-    const mode = settings.monitor.files
-    if (inside || disposed || mode === "off" || (!write && mode !== "all")) return
-    const file = filePath(target)
+    if (inside || disposed) return
+    const file = filePath(target, false)
     if (!file) return
-    inside++
-    try {
-      const description = describeFile(operation, file, write, filePath(source))
-      const plugin = attribution()
-      const key = `${plugin}\0${operation}\0${file}`
-      const now = clock()
-      const last = mapGet(recentFiles, key)
-      // 仅省略重复的 audit 记录；deny/restart 每次都要执行。
-      if (
-        last !== undefined &&
-        now - last < fileRepeatMs &&
-        evaluatePolicy(settings, { kind: "filesystem", operation, target: file, plugin }).action ===
-          "audit"
+    const plugin = attribution()
+    const decideFile = (description: Description, value: unknown): PolicyDecision =>
+      evaluatePolicy(
+        settings,
+        { ...description, plugin },
+        fileTargetRules
+          ? arrayMap(
+              Paths.identities(typeof value === "string" ? value : description.target),
+              name => filePath(name, false)!,
+            )
+          : undefined,
       )
-        return
-      if (mapSize(recentFiles) >= 1024) mapClear(recentFiles)
-      mapSet(recentFiles, key, now)
-      inspect(description, plugin)
-    } finally {
-      inside--
+    const description = describeFile(operation, file, write, filePath(source))
+    const decision = decideFile(description, target)
+    if (decision.action === "restart") return inspect(description, plugin, decision)
+
+    // 创建符号链接只写链接本身，源参数是链接内容，不会打开该路径。
+    const sourceFile = operation === "fs.symlink" ? undefined : filePath(source, false)
+    if (sourceFile) {
+      const sourceDescription = describeFile(operation, sourceFile, operation === "fs.rename")
+      const sourceDecision = decideFile(sourceDescription, source)
+      if (
+        sourceDecision.action === "restart" ||
+        (sourceDecision.action === "deny" && decision.action === "audit")
+      )
+        return inspect(sourceDescription, plugin, sourceDecision)
     }
+    if (decision.action === "deny") return inspect(description, plugin, decision)
+
+    const mode = settings.monitor.files
+    if (mode === "off" || (!write && mode !== "all")) return
+    const key = `${plugin}\0${operation}\0${file}`
+    const now = clock()
+    const last = mapGet(recentFiles, key)
+    if (last !== undefined && now - last < fileRepeatMs) return
+    if (mapSize(recentFiles) >= 1024) mapClear(recentFiles)
+    mapSet(recentFiles, key, now)
+    inspect(description, plugin, decision)
   }
 
   /** 检查已安装的包装是否被替换，变化时上报一次。 */
@@ -439,14 +475,20 @@ export function installInstrumentation(
       [http, "http:"],
       [https, "https:"],
     ] as const) {
-      for (const operation of ["request", "get"] as const)
-        wrap(module, operation, `${scheme.slice(0, -1)}.${operation}`, (_this, args) =>
-          describeRequest(`${scheme.slice(0, -1)}.${operation}`, args, scheme),
-        )
+      for (const operation of ["request", "get"] as const) {
+        const name = `${scheme.slice(0, -1)}.${operation}`
+        wrap(module, operation, name, (_this, args) => describeRequest(name, args, scheme), {
+          snapshot: args => snapshotRequest(args, module.globalAgent, module === https),
+        })
+      }
     }
     // 直接 new ClientRequest() 不会调用导出的 request/get 函数。
-    guardClass(http, "ClientRequest", "http.ClientRequest", args =>
-      describeRequest("http.ClientRequest", args, "http:"),
+    guardClass(
+      http,
+      "ClientRequest",
+      "http.ClientRequest",
+      args => describeRequest("http.ClientRequest", args, "http:"),
+      args => snapshotRequest(args, http.globalAgent),
     )
     wrap(http2, "connect", "http2.connect", (_this, args) =>
       describeUrl("http2.connect", args, "https:"),
@@ -495,11 +537,19 @@ export function installInstrumentation(
     // 原生扩展加载后其内部 I/O 不经过 JS 入口，只能记录加载本身及归因。
     wrap(process, "dlopen", "process.dlopen", (_this, args) => describeNative(args))
     // net.connect/createConnection 总会调用 Socket#connect，只在这一处检查，避免同一连接记录两次。
-    wrap(net.Socket.prototype, "connect", "net.Socket.prototype.connect", (_this, args) =>
-      describeSocket("socket.connect", args, "tcp://"),
+    wrap(
+      net.Socket.prototype,
+      "connect",
+      "net.Socket.prototype.connect",
+      (_this, args) => describeSocket("socket.connect", args, "tcp://"),
+      { snapshot: snapshotSocket },
     )
-    wrap(tls, "connect", "tls.connect", (_this, args) =>
-      describeSocket("tls.connect", args, "tls://"),
+    wrap(
+      tls,
+      "connect",
+      "tls.connect",
+      (_this, args) => describeSocket("tls.connect", args, "tls://"),
+      { snapshot: snapshotTls },
     )
     wrap(dgram.Socket.prototype, "connect", "dgram.Socket.prototype.connect", (_this, args) =>
       describeSocket("udp.connect", args, "udp://"),
@@ -507,9 +557,7 @@ export function installInstrumentation(
     wrap(dgram.Socket.prototype, "send", "dgram.Socket.prototype.send", (socket, args) =>
       describeDatagram(socket as dgram.Socket, args),
     )
-    wrap(globalThis, "fetch", "globalThis.fetch", (_this, args) => describeFetch(args), {
-      rejects: true,
-    })
+    installFetch(replace, () => !disposed && !inside, inspect, attribution)
     const originalPublish = descriptor(spawnChannel, "publish")
     const guardedPublish = function (this: unknown, data: { options?: object }): void {
       const options = data?.options as Record<string, unknown> | undefined
@@ -536,6 +584,39 @@ export function installInstrumentation(
       prototype: getPrototype(spawnChannel),
       restore: true,
     })
+    function inspectSpawn(options: Container): void {
+      // 使用实际传给 Node 启动入口的环境。
+      const env = arrayIsArray(options.envPairs)
+        ? (objectCreate(null) as Record<string, string>)
+        : undefined
+      if (env)
+        for (let index = 0; index < options.envPairs.length; index++) {
+          const pair = options.envPairs[index]
+          if (typeof pair !== "string") continue
+          const at = stringIndexOf(pair, "=")
+          if (at <= 0) continue
+          const name = stringSlice(pair, 0, at)
+          const key = windows && stringLower(name) === "path" ? "PATH" : name
+          if (!objectHasOwn(env, key)) env[key] = stringSlice(pair, at + 1)
+        }
+      const args = [
+        options.file,
+        arrayIsArray(options.args) ? arraySlice(options.args, 1) : [],
+        { cwd: options.cwd, env },
+      ]
+      checkCommand?.("spawn", args)
+      if (disposed) return
+      const description = describeCommand("spawn", args)
+      description.details = {
+        ...description.details,
+        childMonitoring:
+          launchContext?.manifestPath && isDirectNodeLaunch("spawn", args)
+            ? "runtime-requested"
+            : "creation-only",
+      }
+      inspect(description)
+    }
+
     const rawSpawn = (childProcess.ChildProcess.prototype as unknown as Container).spawn as Callable
     replace(
       childProcess.ChildProcess.prototype,
@@ -548,39 +629,7 @@ export function installInstrumentation(
         const token = options.env
         const known = token && typeof token === "object" && weakMapGet(launches, token)
         if (known) weakMapDelete(launches, token)
-        if (!known) {
-          // 底层入口没有公开 env；使用实际传给系统的 envPairs 检查 PATH 中的脚本。
-          const environment = arrayIsArray(options.envPairs)
-            ? (objectCreate(null) as Record<string, string>)
-            : undefined
-          if (environment)
-            for (let index = 0; index < options.envPairs.length; index++) {
-              const pair = options.envPairs[index]
-              if (typeof pair !== "string") continue
-              const at = stringIndexOf(pair, "=")
-              if (at <= 0) continue
-              const name = stringSlice(pair, 0, at)
-              const key = windows && stringLower(name) === "path" ? "PATH" : name
-              if (!objectHasOwn(environment, key)) environment[key] = stringSlice(pair, at + 1)
-            }
-          const args = [
-            options.file,
-            arrayIsArray(options.args) ? arraySlice(options.args, 1) : [],
-            { cwd: options.cwd, env: environment },
-          ]
-          checkCommand?.("spawn", args)
-          if (!disposed) {
-            const description = describeCommand("spawn", args)
-            description.details = {
-              ...description.details,
-              childMonitoring:
-                launchContext?.manifestPath && isDirectNodeLaunch("spawn", args)
-                  ? "runtime-requested"
-                  : "creation-only",
-            }
-            inspect(description)
-          }
-        }
+        if (!known) inspectSpawn(options)
         weakMapSet(spawnOptions, options, true)
         const handle = this && typeof this === "object" ? (this as Container)._handle : undefined
         if (handle && typeof handle === "object")
@@ -620,30 +669,11 @@ export function installInstrumentation(
           if (!sameLaunch) {
             if (typeof args[0] !== "string" || !arrayIsArray(args[1]))
               throw new LaunchTypeError("Invalid native process arguments")
-            const options = prepareSpawnOptions({
-              file: args[0],
-              args: args[1],
-              cwd: args[2],
-              envPairs: args[3],
-            })
-            const env = arrayIsArray(options.envPairs)
-              ? (objectCreate(null) as Record<string, string>)
-              : undefined
-            if (env)
-              for (let index = 0; index < options.envPairs.length; index++) {
-                const pair = options.envPairs[index]
-                if (typeof pair !== "string") continue
-                const at = stringIndexOf(pair, "=")
-                if (at > 0) {
-                  const key = stringSlice(pair, 0, at)
-                  if (!objectHasOwn(env, key)) env[key] = stringSlice(pair, at + 1)
-                }
-              }
-            checkCommand("spawn", [
-              options.file,
-              arraySlice(options.args, 1),
-              { cwd: options.cwd, env },
-            ])
+            const options = prepareSpawnOptions(
+              { file: args[0], args: args[1], cwd: args[2], envPairs: args[3] },
+              launchContext,
+            )
+            inspectSpawn(options)
             const next = [options.file, options.args, options.cwd, options.envPairs]
             arrayEach(arraySlice(args, 4), value => arrayPush(next, value))
             args = next

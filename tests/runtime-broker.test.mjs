@@ -171,6 +171,13 @@ test(
             target: "probe",
             action: "restart",
           },
+          {
+            id: "configured-executable",
+            kind: "process",
+            operation: "execFileSync",
+            target: "probe",
+            action: "restart",
+          },
         ],
       }),
       1,
@@ -222,7 +229,7 @@ test(
       )
       const violation = {
         kind: "process",
-        operation: "execSync",
+        operation: "execFileSync",
         target: "probe",
         action: "restart",
       }

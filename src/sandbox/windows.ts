@@ -24,6 +24,7 @@ import { writeControl, forwardOutput, disposeProcess } from "./windows/transport
 import { within } from "../protect/paths.js"
 import { M } from "../shared/messages.js"
 import { sha256 } from "../shared/hash.js"
+import { sandboxWritablePathKey } from "../config/validation.js"
 
 const path = Object.freeze({ ...nodePath })
 const createDirectory = fs.mkdirSync.bind(fs)
@@ -139,6 +140,8 @@ export interface WindowsSandboxLaunch {
   forwardOutput?: boolean
   /** 插件会话独立的归属日志；省略时沿用项目单实例日志。 */
   sessionKey?: string
+  /** 整进程沙箱禁止授权核心及插件源码目录。 */
+  wholeProject?: boolean
   /** 协调原 data/config/temp 精确目录授权的内部元数据。 */
   sharedWritablePaths?: string[]
   /** 已接受的来源摘要，复制到会话后须再次核验。 */
@@ -355,6 +358,7 @@ export function spawnWindowsSandbox(
   const writablePaths = (
     settings.sandbox?.writablePaths ?? ["data", "temp", "logs", "config/config"]
   ).map(item => {
+    if (options.wholeProject) sandboxWritablePathKey(item, "win32")
     const directory = path.resolve(root, item)
     if (
       !within(root, directory) ||
@@ -387,7 +391,15 @@ export function spawnWindowsSandbox(
     writeOwned(executable, executableBytes)
     if (sha256(fs.readFileSync(executable)) !== sourceDigest)
       throw new Error(M.sandbox.executableDigest)
-    const writable = writablePaths.map(safeDirectory)
+    const writable = writablePaths.map(directory => {
+      const safe = safeDirectory(directory)
+      if (options.wholeProject)
+        sandboxWritablePathKey(
+          path.relative(root, realpath(safe)).split(path.sep).join("/"),
+          "win32",
+        )
+      return safe
+    })
     const reads = [runtime]
     if ((options.additionalDeniedPaths?.length ?? 0) > 16) throw new Error(M.sandbox.denyLimit)
     const denied = (options.additionalDeniedPaths ?? []).map(value => {

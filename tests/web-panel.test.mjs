@@ -80,6 +80,7 @@ async function fixture(t, configure, panelSettings = {}, controllers) {
   }
   let restarts = 0
   let panel
+  const logs = []
   const start = async () => {
     panel = new GuardPanel({
       root,
@@ -97,6 +98,7 @@ async function fixture(t, configure, panelSettings = {}, controllers) {
       status: () => ({ phase: "online", generation: 1 }),
       restart: () => restarts++,
       resume() {},
+      log: message => logs.push(message),
     })
     assert.equal(await panel.start(), true)
   }
@@ -129,6 +131,10 @@ async function fixture(t, configure, panelSettings = {}, controllers) {
       200,
     )
     const code = fs.readFileSync(path.join(stateDir, "login-code.txt"), "utf8").trim()
+    assert.equal(
+      logs.some(message => message.includes(code)),
+      false,
+    )
     const result = await request("/api/login/code/check", {
       method: "POST",
       body: { code, remember },
@@ -798,6 +804,7 @@ test("聊天登录链接经地址片段一次性换取会话，可按配置关�
   })
   assert.equal(reused.status, 401)
   const session = await app.login()
+  const pending = new URL(app.panel().loginLink().urls[0]).hash.slice("#login=".length)
   const saved = await app.request("/api/panel", {
     ...session,
     method: "POST",
@@ -805,4 +812,13 @@ test("聊天登录链接经地址片段一次性换取会话，可按配置关�
   })
   assert.equal(saved.status, 200)
   assert.throws(() => app.panel().loginLink(), { status: 403 })
+  const redeem = () =>
+    app.request("/api/login/link", { method: "POST", body: { token: pending }, headers: origin })
+  assert.equal((await redeem()).status, 403)
+  assert.equal(
+    (await app.request("/api/panel", { ...session, method: "POST", body: { chatLogin: true } }))
+      .status,
+    200,
+  )
+  assert.equal((await redeem()).status, 401)
 })

@@ -91,6 +91,32 @@ test("文件自保护拒绝受保护变更，并保留业务文件接口语义",
     fs.unlinkSync(copy)
   })
 
+  await t.test("递归复制保留同步过滤、异步过滤和回调调用", async () => {
+    const source = path.join(ordinaryRoot, "tree")
+    fs.mkdirSync(path.join(source, "nested"), { recursive: true })
+    fs.writeFileSync(path.join(source, "nested", "keep.txt"), "keep")
+    fs.writeFileSync(path.join(source, "nested", "skip.txt"), "skip")
+
+    const syncCopy = path.join(ordinaryRoot, "sync-tree")
+    const select = from => path.basename(from) !== "skip.txt"
+    fs.cpSync(source, syncCopy, { recursive: true, filter: select })
+    assert.deepEqual(fs.readdirSync(path.join(syncCopy, "nested")), ["keep.txt"])
+
+    const asyncCopy = path.join(ordinaryRoot, "async-tree")
+    await fs.promises.cp(source, asyncCopy, {
+      recursive: true,
+      filter: async from => select(from),
+    })
+    assert.deepEqual(fs.readdirSync(path.join(asyncCopy, "nested")), ["keep.txt"])
+
+    const callbackCopy = path.join(ordinaryRoot, "callback-copy.txt")
+    await promisify(fs.cp)(path.join(source, "nested", "keep.txt"), callbackCopy)
+    assert.equal(fs.readFileSync(callbackCopy, "utf8"), "keep")
+    assert.throws(() => fs.cpSync(source, syncCopy, { filter: true }), {
+      code: "ERR_INVALID_ARG_TYPE",
+    })
+  })
+
   await t.test("符号链接、链接新建及尚不存在的后代不能绕过", () => {
     if (linked)
       assert.throws(() => fs.writeFileSync(path.join(link, "data.txt"), "bad"), {

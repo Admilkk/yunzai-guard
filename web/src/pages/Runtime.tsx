@@ -311,7 +311,9 @@ function Isolation() {
               label="沙箱网络"
               path={["sandbox", "network"]}
               type="select"
-              options={networkOptions}
+              options={networkOptions.map(option =>
+                option.value === "none" ? { ...option, label: "隔离宿主及外部 IP 网络" } : option,
+              )}
             />
             <ConfigField label="可写目录" path={["sandbox", "writablePaths"]} type="list" />
             <ConfigField

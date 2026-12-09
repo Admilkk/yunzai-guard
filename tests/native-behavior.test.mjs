@@ -145,7 +145,7 @@ test("native nested Workers preserve data and enforce identical local rules thro
   const marker = path.join(probe.directory, "worker-must-not-exist")
   const inner = `import{parentPort,workerData}from"node:worker_threads";import{execFileSync}from"node:child_process";
 let execCode,netCode;try{execFileSync(process.execPath,["-e",${JSON.stringify(`require('node:fs').writeFileSync(${JSON.stringify(marker)},'unexpected')`)}])}catch(e){execCode=e.code}
-try{await fetch("http://127.0.0.1:1/blocked")}catch(e){netCode=e.code}
+try{await fetch("http://127.0.0.1:49152/blocked")}catch(e){netCode=e.code}
 parentPort.postMessage({execCode,netCode,tag:workerData.tag,byte:new Uint8Array(workerData.buffer)[0],nativePreload:process.execArgv.includes(${JSON.stringify(nativePreload)})});`
   const outer = `import{Worker,parentPort,workerData}from"node:worker_threads";const child=new Worker(${JSON.stringify(inner)},{eval:true,execArgv:[],workerData,transferList:[workerData.buffer]});child.on("message",value=>parentPort.postMessage(value));child.on("error",e=>{throw e});`
   const output = await probe.run(`

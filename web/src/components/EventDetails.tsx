@@ -26,6 +26,7 @@ export function EventDetails({
   const [composing, setComposing] = useState(false)
   useEffect(() => setComposing(false), [entry?.id])
   const seed = useMemo(() => (entry ? eventRule(entry) : undefined), [entry])
+  const evidence = entry?.details.event?.details
   const rule =
     entry?.ruleId ??
     (entry?.kind === "self-protection"
@@ -95,6 +96,35 @@ export function EventDetails({
                       <Tag>未确认</Tag>
                     ),
                 },
+                ...(evidence?.hostPolicy === "target-redacted"
+                  ? [
+                      {
+                        key: "host-policy",
+                        label: "宿主规则复核",
+                        children: "完整目标已脱敏，本记录未授权重建。",
+                      },
+                    ]
+                  : []),
+                ...(evidence?.counterProvenance === "worker-reported" &&
+                Number.isSafeInteger(evidence.repeated)
+                  ? [
+                      {
+                        key: "repeated",
+                        label: "工作进程报告的重复次数",
+                        children: `${evidence.repeated} 次 · ${evidence.windowMs} ms 窗口`,
+                      },
+                    ]
+                  : []),
+                ...(evidence?.counterProvenance === "worker-reported" &&
+                Number.isSafeInteger(evidence.dropped)
+                  ? [
+                      {
+                        key: "dropped",
+                        label: "工作进程报告的丢失次数",
+                        children: `${evidence.dropped} 次 · ${kindName(evidence.kind)}`,
+                      },
+                    ]
+                  : []),
               ]}
             />
             <Collapse

@@ -49,7 +49,10 @@ export function authorizeHostEvent(
     ))
       if (descriptor.enumerable && "value" in descriptor) event.details![key] = descriptor.value
   }
-  let decision = hostDecision(settings, event)
+  const { targetUnverified, ...hostPolicy } = hostDecision(settings, event)
+  if (event.details) delete event.details.hostPolicy
+  if (targetUnverified) event.details = { ...event.details, hostPolicy: "target-redacted" }
+  let decision = hostPolicy
   if (event.kind === "plugin-sandbox") {
     const native = settings.pluginSandbox.native.plugins.find(
       plugin => plugin.enabled && plugin.id === event.plugin,

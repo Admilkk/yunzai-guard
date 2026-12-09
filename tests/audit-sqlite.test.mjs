@@ -5,6 +5,8 @@ import path from "node:path"
 import sqlite from "node:sqlite"
 import test from "node:test"
 import { SqliteAuditSink } from "../dist/audit/store.js"
+import { sanitizeAuditEvent } from "../dist/audit/event.js"
+import { redactAuditText } from "../dist/audit/redaction.js"
 import { readAudit, pluginMonitor } from "../dist/web/monitor.js"
 import { parseSettings } from "../dist/config/index.js"
 
@@ -41,6 +43,50 @@ function event(plugin, patch = {}) {
     ...patch,
   }
 }
+
+test("SQLite 与面板保留工作进程报告的合并和溢出计数", t => {
+  const { root, open } = fixture(t)
+  const sink = open()
+  const repeated = event("demo", {
+    details: { repeated: 7, windowMs: 1000, args: ["secret"] },
+  })
+  const overflow = event("demo", {
+    kind: "coverage",
+    operation: "audit-overflow",
+    target: "demo/network",
+    details: { dropped: 2, kind: "network", args: ["secret"] },
+  })
+  assert.equal(
+    sanitizeAuditEvent(
+      {
+        ...overflow,
+        details: { dropped: -2, kind: "network" },
+      },
+      redactAuditText,
+    ).details,
+    undefined,
+  )
+  for (const [index, row] of [repeated, overflow].entries())
+    sink.record("audit", { event: sanitizeAuditEvent(row, redactAuditText) }, index + 100)
+  const page = readAudit(root, {})
+  assert.equal(page.coverage.lossReported, true)
+  assert.deepEqual(
+    { ...page.items[0].details.event.details },
+    {
+      dropped: 2,
+      kind: "network",
+      counterProvenance: "worker-reported",
+    },
+  )
+  assert.deepEqual(
+    { ...page.items[1].details.event.details },
+    {
+      repeated: 7,
+      windowMs: 1000,
+      counterProvenance: "worker-reported",
+    },
+  )
+})
 
 test("SQLite 事务落盘、重启读取、过滤分页与插件汇总", t => {
   const { root, filePath, open } = fixture(t)

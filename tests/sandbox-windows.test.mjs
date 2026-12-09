@@ -39,6 +39,31 @@ function fixture() {
   return directory
 }
 
+test(
+  "whole-project Windows sandbox rejects protected writable directories before launch",
+  { skip: !supported },
+  t => {
+    const root = fixture()
+    t.after(() => fs.rmSync(root, { recursive: true, force: true }))
+    for (const directory of ["LIB", "Plugins/example", "NODE_MODULES", ".GIT", "CONFIG"]) {
+      assert.throws(
+        () =>
+          spawnWindowsSandbox(
+            root,
+            { sandbox: { network: "none", writablePaths: [directory] } },
+            {
+              wholeProject: true,
+              executable: process.execPath,
+              args: [],
+              env: {},
+            },
+          ),
+        /沙箱可写路径不安全/,
+      )
+    }
+  },
+)
+
 function dacl(directory) {
   const encoded = Buffer.from(directory, "utf8").toString("base64")
   return execFileSync(

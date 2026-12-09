@@ -3,6 +3,7 @@ import path from "node:path"
 import { evaluatePolicy, matchGlob, kindMatches } from "../config/policy.js"
 import { redactAuditText } from "../audit/redaction.js"
 import { auditDatabasePath } from "../audit/database.js"
+import { auditOverflowDetails } from "../audit/event.js"
 import type { GuardAction, GuardEvent, GuardSettings } from "../shared/types.js"
 import { listPlugins } from "./plugins.js"
 import { readSqliteAudit, readSqlitePluginStats, timelineBucket } from "./audit-sqlite.js"
@@ -309,11 +310,13 @@ function windowOf(stateDir: string): { entries: AuditEntry[]; coverage: AuditCov
     .slice(0, 12)
   coverage.lossReported = entries.some(item => {
     const detail = item.details
+    const event = row(detail.event) ? detail.event : undefined
     return (
       item.kind === "coverage" &&
       (Number(detail.incomplete ?? 0) > 0 ||
         Number(detail.unknown ?? 0) > 0 ||
         Number(detail.rejected ?? 0) > 0 ||
+        (item.operation === "audit-overflow" && Boolean(auditOverflowDetails(event?.details))) ||
         detail.outcome === "incomplete" ||
         detail.outcome === "settled-with-loss")
     )

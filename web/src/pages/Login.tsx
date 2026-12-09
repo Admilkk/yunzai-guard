@@ -39,7 +39,7 @@ export default function Login() {
     setRequesting(true)
     try {
       await requestCode()
-      message.success("验证码已打印到宿主终端")
+      message.success("请在宿主的 data/yunzai-guard/login-code.txt 中查看验证码")
     } catch (reason) {
       message.error(reason instanceof Error ? reason.message : "获取失败")
     } finally {
@@ -68,7 +68,7 @@ export default function Login() {
       >
         <section className="login-card">
           <h1>登录控制台</h1>
-          <p>使用宿主终端中的一次性验证码</p>
+          <p>使用宿主状态目录中的一次性验证码</p>
           <Form
             layout="vertical"
             onFinish={submit}

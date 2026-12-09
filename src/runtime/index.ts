@@ -12,7 +12,11 @@ import {
   threadId,
 } from "node:worker_threads"
 import { parseSettings } from "../config/index.js"
-import { installInstrumentation, type InstrumentationDisposer } from "../instrumentation/index.js"
+import {
+  installInstrumentation,
+  resolvePlugin,
+  type InstrumentationDisposer,
+} from "../instrumentation/index.js"
 import { IntegrityMonitor } from "../monitor/integrity.js"
 import { installSandboxResolution } from "../sandbox/resolution.js"
 import {
@@ -99,6 +103,7 @@ export function installRuntime(options: RuntimeOptions): RuntimeHandle {
   const originPlugin = () =>
     options.contextProvider?.() ??
     (identity.originPlugin === "unknown" ? undefined : identity.originPlugin)
+  const launchOrigin = () => resolvePlugin(originPlugin)
   const watch = installHookWatch()
   protectObjects(emit, originPlugin, watch)
   const sealApi = (object: object, key: PropertyKey, value: unknown, label?: string) =>
@@ -141,7 +146,7 @@ export function installRuntime(options: RuntimeOptions): RuntimeHandle {
       manifestPath: options.manifestPath,
       resolutionManifestPath: options.resolutionManifestPath,
       runtimeId: identity.id,
-      originPlugin,
+      originPlugin: launchOrigin,
     },
     createCommandGuard({
       roots,
@@ -155,7 +160,7 @@ export function installRuntime(options: RuntimeOptions): RuntimeHandle {
     stateDir: controlDirectory,
     identity,
     emit,
-    originPlugin,
+    originPlugin: launchOrigin,
   })
   sealApi(workerThreads, "Worker", workerThreads.Worker, "worker_threads.Worker")
   sealApi(workerThreads.Worker.prototype, "constructor", workerThreads.Worker, "Worker.constructor")

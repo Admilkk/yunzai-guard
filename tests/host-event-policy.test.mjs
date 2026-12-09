@@ -1,6 +1,7 @@
 import assert from "node:assert/strict"
 import test from "node:test"
 import { parseSettings } from "../dist/config/index.js"
+import { evaluatePolicy } from "../dist/config/policy.js"
 import { authorizeHostEvent } from "../dist/host/event-policy.js"
 
 test("default host policy cannot be promoted by core IPC action or sandbox operation names", () => {
@@ -128,6 +129,37 @@ test("guest rule IDs and redaction claims cannot authorize a different shell tar
   })
   assert.equal(omitted.action, "deny")
   assert.equal(omitted.ruleId, "deny-visible")
+})
+
+test("shell recovery respects first-match order when the arguments are unavailable", () => {
+  const targetRule = {
+    id: "exact-command",
+    kind: "process",
+    operation: "exec",
+    target: "tool",
+    action: "restart",
+  }
+  const operationRule = { id: "shell", kind: "process", operation: "exec", action: "restart" }
+  const event = { kind: "process", operation: "exec", target: "tool" }
+  const targeted = parseSettings({ rules: [targetRule] })
+  assert.equal(evaluatePolicy(targeted, event).action, "restart")
+  assert.equal(evaluatePolicy(targeted, { ...event, target: "tool option" }).action, "audit")
+  for (const rules of [[targetRule], [{ ...targetRule, action: "audit" }, operationRule]]) {
+    const decision = authorizeHostEvent(parseSettings({ rules }), {
+      ...event,
+      details: { blocked: true },
+    })
+    assert.equal(decision.action, "audit")
+    assert.equal(decision.ruleId, undefined)
+    assert.deepEqual(decision.details, { blocked: true, hostPolicy: "target-redacted" })
+  }
+  const confirmed = authorizeHostEvent(parseSettings({ rules: [operationRule] }), {
+    ...event,
+    details: { hostPolicy: "target-redacted" },
+  })
+  assert.equal(confirmed.action, "restart")
+  assert.equal(confirmed.ruleId, "shell")
+  assert.equal(confirmed.details.hostPolicy, undefined)
 })
 
 test("host observation parsing never invokes proxy traps and bounds nested data", () => {

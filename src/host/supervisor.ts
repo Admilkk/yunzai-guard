@@ -860,6 +860,7 @@ async function startWorker(): Promise<void> {
     if (sessionSettings.isolationMode === "os-sandbox" && process.platform === "win32") {
       const sandbox = spawnWindowsSandbox(root, sessionSettings, {
         executable: process.execPath,
+        wholeProject: true,
         args,
         env,
         runtimeManifest: broker.manifestPath,

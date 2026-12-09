@@ -19,7 +19,18 @@ function fixture(t) {
 
 test("验证码只用一次，临时会话隔离 CSRF 且可立即退出", t => {
   const { auth } = fixture(t)
-  const code = auth.requestCode()
+  assert.throws(
+    () =>
+      auth.requestCode(() => {
+        throw new Error("publication failed")
+      }),
+    /publication failed/,
+  )
+  let published
+  const code = auth.requestCode(value => {
+    published = value
+  })
+  assert.equal(code, published)
   assert.throws(() => auth.requestCode(), { status: 429 })
   assert.throws(() => auth.checkCode("wrong", "127.0.0.1"), { status: 401 })
   const token = auth.checkCode(code.toLowerCase(), "127.0.0.1")

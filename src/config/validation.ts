@@ -3,6 +3,21 @@ import { M } from "../shared/messages.js"
 
 const actions: readonly GuardAction[] = ["audit", "deny", "restart"]
 
+/** 返回整进程沙箱可写路径的比较键，拒绝保留目录与不明确的路径分量。 */
+export function sandboxWritablePathKey(value: string, platform = process.platform): string {
+  const windows = platform === "win32"
+  const key = windows ? value.toLowerCase() : value
+  if (
+    !/^[\w.-]+(?:\/[\w.-]+)*$/.test(key) ||
+    key.split("/").some(part => part === "." || part === ".." || (windows && part.endsWith("."))) ||
+    /^(?:lib|plugins|node_modules|\.git)(?:\/|$)/.test(key) ||
+    key === "config" ||
+    /^data\/yunzai-guard(?:\/|$)/.test(key)
+  )
+    throw new TypeError(M.config.unsafeWritablePath(value))
+  return key
+}
+
 /** 校验值为普通对象，否则抛出带位置的配置错误。 */
 export function object(value: unknown, location: string): Record<string, unknown> {
   if (!value || typeof value !== "object" || Array.isArray(value))

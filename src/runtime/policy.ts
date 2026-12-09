@@ -1,4 +1,10 @@
-import { evaluatePolicy, kindMatches, matchGlob, type PolicyDecision } from "../config/policy.js"
+import {
+  evaluatePolicy,
+  isShellCommandEvent,
+  kindMatches,
+  matchGlob,
+  type PolicyDecision,
+} from "../config/policy.js"
 import type { GuardEvent, GuardRule, GuardSettings } from "../shared/types.js"
 import { arrayIncludes } from "../protect/intrinsics.js"
 
@@ -64,10 +70,7 @@ export function runtimeEventDecision(settings: GuardSettings, event: GuardEvent)
     if (!rule || rule.action !== event.action || !applicable(rule, event)) return decision
     // 仅 shell 命令目标会在传输前有意缩减为可执行程序。
     // 报告仍是 JS 自报证据，不能独立证明完整命令已匹配。
-    const redactedShell =
-      event.kind === "process" &&
-      arrayIncludes(["exec", "execSync"], event.operation) &&
-      event.details?.argumentsRedacted === true
+    const redactedShell = isShellCommandEvent(event) && event.details?.argumentsRedacted === true
     if (!redactedShell && decision.ruleId !== rule.id) return decision
     if (redactedShell) {
       for (let index = 0; index < settings.rules.length; index++) {

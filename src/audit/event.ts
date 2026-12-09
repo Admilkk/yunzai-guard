@@ -1,4 +1,5 @@
 import { types } from "node:util"
+import { isShellCommandEvent } from "../config/policy.js"
 import { parseAuditSourceCounters } from "./protocol.js"
 
 type Row = Record<string, unknown>
@@ -17,6 +18,24 @@ function data(value: unknown): Row | undefined {
   for (const [key, descriptor] of Object.entries(Object.getOwnPropertyDescriptors(value)))
     if (descriptor.enumerable && "value" in descriptor) result[key] = descriptor.value
   return result
+}
+
+/** 读取进程上报的分类丢失计数。 */
+export function auditOverflowDetails(
+  value: unknown,
+): { dropped: number; kind: string } | undefined {
+  const details = data(value)
+  const dropped = details?.dropped
+  const kind = details?.kind
+  if (
+    typeof dropped === "number" &&
+    Number.isSafeInteger(dropped) &&
+    dropped > 0 &&
+    typeof kind === "string" &&
+    /^[\w.-]{1,64}$/.test(kind)
+  )
+    return { dropped, kind }
+  return undefined
 }
 
 /** 校验并复制 Worker 传输统计。 */
@@ -121,6 +140,28 @@ export function sanitizeAuditEvent(
     result.runtime = known
   }
   const facts: Row = {}
+  if (
+    source.kind === "process" &&
+    typeof source.operation === "string" &&
+    isShellCommandEvent({ kind: source.kind, operation: source.operation }) &&
+    details?.hostPolicy === "target-redacted"
+  )
+    facts.hostPolicy = "target-redacted"
+  if (source.kind === "coverage" && source.operation === "audit-overflow") {
+    const overflow = auditOverflowDetails(details)
+    if (overflow) Object.assign(facts, overflow, { counterProvenance: "worker-reported" })
+  } else if (
+    details &&
+    Number.isSafeInteger(details.repeated) &&
+    Number(details.repeated) > 0 &&
+    Number.isSafeInteger(details.windowMs) &&
+    Number(details.windowMs) > 0 &&
+    Number(details.windowMs) <= 60000
+  ) {
+    facts.repeated = details.repeated
+    facts.windowMs = details.windowMs
+    facts.counterProvenance = "worker-reported"
+  }
   // 仅保留能收紧默认策略的布尔证据，脚本参数与正文仍不落盘。
   if (source.kind === "process" && details?.scriptExecution === true) facts.scriptExecution = true
   if (source.operation === "module-function-change" && details?.detection === "after-change") {

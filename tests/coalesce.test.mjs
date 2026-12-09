@@ -78,6 +78,25 @@ test("rejected events are reported later as an overflow record", () => {
   assert.equal(overflow.plugin, "demo")
 })
 
+test("retrying a pending repetition summary preserves its count without reporting a new loss", () => {
+  let accept = true
+  const sent = []
+  const coalescer = new EventCoalescer({
+    windowMs: () => 1000,
+    maxKeys: 100,
+    forward: item => (accept ? (sent.push(item), true) : false),
+  })
+  coalescer.offer(event("/a"), false)
+  coalescer.offer(event("/a"), false)
+  accept = false
+  coalescer.flush()
+  coalescer.flush()
+  accept = true
+  coalescer.close()
+  assert.equal(sent.length, 2)
+  assert.equal(sent[1].details.repeated, 1)
+})
+
 test("high-volume defaults and durability options parse", () => {
   const settings = parseSettings({})
   assert.equal(settings.audit.maxEventsPerSecond, 1000)

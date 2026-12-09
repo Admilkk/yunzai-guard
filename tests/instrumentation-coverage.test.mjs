@@ -129,19 +129,74 @@ test("file observation follows monitor.files and keeps fd inputs out of targets"
       dispose()
     }
   }
+  for (const files of ["off", "write", "all"]) {
+    const events = []
+    const dispose = installInstrumentation(
+      parseSettings({
+        monitor: { files },
+        rules: [
+          { id: "deny-read", kind: "filesystem", operation: "fs.readFile", action: "deny" },
+          { id: "restart-write", kind: "filesystem", operation: "fs.unlink", action: "restart" },
+        ],
+      }),
+      event => events.push(event),
+    )
+    try {
+      for (let index = 0; index < 3; index++) {
+        assert.throws(() => dispose.observeFile("fs.readFile", "/tmp/read.txt", false), {
+          code: "GUARD_DENIED",
+          ruleId: "deny-read",
+        })
+        assert.throws(() => dispose.observeFile("fs.unlink", "/tmp/write.txt", true), {
+          code: "GUARD_DENIED",
+          ruleId: "restart-write",
+        })
+      }
+      assert.deepEqual(
+        events.filter(event => event.kind === "filesystem").map(event => event.action),
+        Array.from({ length: 3 }, () => ["deny", "restart"]).flat(),
+      )
+    } finally {
+      dispose()
+    }
+  }
+})
+
+test("file rules apply to both endpoints with first-match ordering per path", () => {
+  const events = []
   const dispose = installInstrumentation(
     parseSettings({
-      monitor: { files: "write" },
-      rules: [{ id: "deny-files", kind: "filesystem", plugin: "unknown", action: "deny" }],
+      monitor: { files: "off" },
+      rules: [
+        { id: "readme", kind: "filesystem", target: "/example/README", action: "audit" },
+        { id: "source", kind: "filesystem", target: "/example/*", action: "deny" },
+        { id: "destination", kind: "filesystem", target: "/backup/private", action: "restart" },
+      ],
     }),
-    () => {},
+    event => events.push(event),
   )
   try {
-    // 拒绝规则每次都要执行，不受重复记录抑制影响。
-    for (let index = 0; index < 3; index++)
-      assert.throws(() => dispose.observeFile("fs.unlink", "/tmp/c.txt", true), {
+    dispose.observeFile("fs.cp", "/backup/README", true, "/example/README")
+    assert.throws(() => dispose.observeFile("fs.cp", "/backup/report", true, "/example/report"), {
+      code: "GUARD_DENIED",
+      ruleId: "source",
+    })
+    assert.throws(
+      () => dispose.observeFile("fs.rename", "/backup/private", true, "/example/report"),
+      {
         code: "GUARD_DENIED",
-      })
+        ruleId: "destination",
+      },
+    )
+    assert.deepEqual(
+      events
+        .filter(event => event.kind === "filesystem")
+        .map(event => [event.operation, event.target, event.action]),
+      [
+        ["fs.cp", "/example/report", "deny"],
+        ["fs.rename", "/backup/private", "restart"],
+      ],
+    )
   } finally {
     dispose()
   }

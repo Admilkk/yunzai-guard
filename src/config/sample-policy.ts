@@ -1,4 +1,4 @@
-import { decide, defaultPolicyDecision, matchGlob } from "./policy.js"
+import { decide, defaultPolicyDecision, isShellCommandEvent, matchGlob } from "./policy.js"
 import type { GuardAction, GuardEvent, GuardRule } from "../shared/types.js"
 
 type PolicySample = Pick<GuardEvent, "plugin" | "kind" | "operation" | "target" | "details">
@@ -32,6 +32,7 @@ export function samplePolicyDecision(
     if (decide(event, [{ ...rule, target: undefined }]).ruleId !== rule.id) continue
     if (!rule.target || rule.target === "*")
       return { action: rule.action, ruleId: rule.id, uncertain: false }
+    if (isShellCommandEvent(event)) return { action: rule.action, ruleId: rule.id, uncertain: true }
     if (event.target.includes("[path-redacted]")) {
       try {
         const origin = new URL(event.target).origin
@@ -41,10 +42,7 @@ export function samplePolicyDecision(
       } catch {}
       return { action: rule.action, ruleId: rule.id, uncertain: true }
     }
-    if (
-      (event.kind === "process" && ["exec", "execSync"].includes(event.operation)) ||
-      /\[(?:redacted|path-redacted|truncated)\]/i.test(event.target)
-    )
+    if (/\[(?:redacted|path-redacted|truncated)\]/i.test(event.target))
       return { action: rule.action, ruleId: rule.id, uncertain: true }
     if (decide(event, [rule]).ruleId === rule.id)
       return { action: rule.action, ruleId: rule.id, uncertain: false }

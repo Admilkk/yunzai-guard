@@ -8,7 +8,7 @@ export interface SettingHelp {
 export const settingHelp: Record<string, SettingHelp> = {
   "monitor.files": {
     description:
-      "记录插件经 fs 路径入口的文件操作；读取量通常较大，可按需开启。原生扩展内部的文件访问不在此范围。",
+      "控制插件经 fs 路径入口的普通审计。显式拒绝和重启规则在各档位都执行。原生扩展内部的文件访问不在此范围。",
     default: "仅修改。",
   },
   "protect.enabled": {
@@ -100,8 +100,9 @@ export const settingHelp: Record<string, SettingHelp> = {
     default: "兼容托管。",
   },
   "sandbox.network": {
-    description: "整个业务进程的网络权限，仅用于系统沙箱。",
-    default: "禁止网络。",
+    description:
+      "整个业务进程的网络权限，仅用于系统沙箱。Linux 中，挂载范围内的本地 Unix 套接字仍受文件和服务权限控制。",
+    default: "隔离宿主及外部 IP 网络。",
   },
   "sandbox.writablePaths": {
     description: "系统沙箱允许写入的项目相对目录。",
