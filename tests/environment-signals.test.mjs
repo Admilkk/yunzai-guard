@@ -7,6 +7,7 @@ import net from "node:net"
 import { spawn, spawnSync } from "node:child_process"
 import { once } from "node:events"
 import { fileURLToPath } from "node:url"
+import { readAuditRecords } from "./audit-reader.mjs"
 
 const launcher = fileURLToPath(new URL("../dist/launcher.js", import.meta.url))
 const environmentOptions = { skip: !["win32", "linux"].includes(process.platform) }
@@ -15,7 +16,7 @@ function removeOwnTemp(root) {
   assert.match(path.basename(root), /^guard-(manager-signals|pm2-entry)-/)
   assert.equal(fs.realpathSync.native(path.dirname(root)), fs.realpathSync.native(os.tmpdir()))
   assert.equal(path.dirname(fs.realpathSync.native(root)), fs.realpathSync.native(os.tmpdir()))
-  fs.rmSync(root, { recursive: true, force: true })
+  fs.rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
 }
 async function until(predicate, message, timeout = 15000) {
   const deadline = Date.now() + timeout
@@ -26,30 +27,6 @@ async function until(predicate, message, timeout = 15000) {
   }
   throw new Error(message)
 }
-function recentEvents(file) {
-  if (!fs.existsSync(file)) return []
-  const handle = fs.openSync(file, "r")
-  try {
-    const size = fs.fstatSync(handle).size
-    const start = Math.max(0, size - 8192)
-    const bytes = Buffer.alloc(Math.min(size, 8192))
-    fs.readSync(handle, bytes, 0, bytes.length, start)
-    const lines = bytes.toString("utf8").split("\n")
-    if (start) lines.shift()
-    return lines
-      .filter(Boolean)
-      .slice(-12)
-      .map(line => {
-        try {
-          return JSON.parse(line)
-        } catch {
-          return { partial: line.slice(0, 512) }
-        }
-      })
-  } finally {
-    fs.closeSync(handle)
-  }
-}
 async function fixture({
   onlineDelay = 120,
   exitDelay = 60,
@@ -59,6 +36,7 @@ async function fixture({
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "guard-manager-signals-"))
   const state = path.join(root, "data/yunzai-guard")
   fs.mkdirSync(state, { recursive: true })
+  fs.writeFileSync(path.join(state, "panel.json"), '{"enabled":false}')
   fs.writeFileSync(path.join(root, "package.json"), '{"type":"module"}')
   fs.writeFileSync(
     path.join(state, "settings.json"),
@@ -123,7 +101,7 @@ setInterval(() => {${writeStdout ? 'process.stdout.write("guard-output-probe\\n"
     )
     let events
     try {
-      events = recentEvents(path.join(state, "events.jsonl"))
+      events = readAuditRecords(state).slice(-12)
     } catch (error) {
       events = [{ diagnosticReadError: error.message }]
     }
@@ -183,6 +161,7 @@ setInterval(() => {${writeStdout ? 'process.stdout.write("guard-output-probe\\n"
     wait,
     request,
     control: () => fs.existsSync(controlPath),
+    events: () => readAuditRecords(state),
     stderr: () => diagnostics().stderr,
     async close() {
       let cleanupError
@@ -305,11 +284,12 @@ test(
       assert.equal(probe.child.exitCode, 0, probe.stderr())
       assert.ok(fs.existsSync(path.join(probe.root, "cleanup.json")))
       assert.equal(probe.control(), false)
-      const events = fs.readFileSync(
-        path.join(probe.root, "data/yunzai-guard/events.jsonl"),
-        "utf8",
+      const events = probe.events()
+      assert.ok(events.some(event => event.type === "host-stop"))
+      assert.equal(
+        events.some(event => event.type === "recovery-scheduled"),
+        false,
       )
-      assert.equal(events.includes('"type":"recovery-scheduled"'), false)
     } finally {
       await probe.close()
     }
@@ -334,12 +314,16 @@ test(
       assert.equal(probe.child.exitCode, 0, probe.stderr())
       assert.ok(fs.existsSync(path.join(probe.root, "cleanup.json")))
       assert.equal(probe.control(), false)
-      const events = fs.readFileSync(
-        path.join(probe.root, "data/yunzai-guard/events.jsonl"),
-        "utf8",
+      const events = probe.events()
+      assert.ok(events.some(event => event.type === "host-stop"))
+      assert.equal(
+        events.some(event => event.type === "recovery-scheduled"),
+        false,
       )
-      assert.equal(events.includes('"type":"recovery-scheduled"'), false)
-      assert.equal(events.includes('"type":"recovery-tripped"'), false)
+      assert.equal(
+        events.some(event => event.type === "recovery-tripped"),
+        false,
+      )
     } finally {
       await probe.close()
     }

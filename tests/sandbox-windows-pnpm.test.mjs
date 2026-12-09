@@ -9,6 +9,7 @@ import { createHash } from "node:crypto"
 import test from "node:test"
 
 const repository = path.dirname(path.dirname(fileURLToPath(import.meta.url)))
+const runtimePrefix = "yunzai-native-runtime-"
 const pnpm =
   process.env.GUARD_TEST_PNPM_CLI ||
   path.join(process.env.APPDATA || "", "npm/node_modules/pnpm/bin/pnpm.cjs")
@@ -394,7 +395,7 @@ test(
     try {
       for (const [index, plugin] of plugins.entries()) {
         const runtime = fs.mkdtempSync(
-          path.join(fs.realpathSync.native(os.tmpdir()), "yunzai-native-runtime-"),
+          path.join(fs.realpathSync.native(os.tmpdir()), runtimePrefix),
         )
         const runtimeManifest = path.join(runtime, "manifest.json")
         fs.writeFileSync(
@@ -534,7 +535,7 @@ test(
         })
         await rejected.sandboxCleanup
         assert.equal(deniedReady, false)
-        assert.match(deniedErrors.join("\n"), /硬链接文件/)
+        assert.match(deniedErrors.join("\n"), /Writable tree contains a hard-linked file/)
         assert.equal(fs.existsSync(rejected.sandboxSession), false)
         const unchanged = securitySnapshot(helper, {
           external,
@@ -573,7 +574,7 @@ test(
           path.dirname(fs.realpathSync.native(item.runtime)),
           fs.realpathSync.native(os.tmpdir()),
         )
-        assert.ok(path.basename(item.runtime).startsWith("guard-pnpm-runtime-"))
+        assert.ok(path.basename(item.runtime).startsWith(runtimePrefix))
         fs.rmSync(item.runtime, { recursive: true, force: true })
       }
     }

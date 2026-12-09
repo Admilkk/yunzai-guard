@@ -39,6 +39,8 @@ export function authorizeHostEvent(
     operation: values.operation as string,
     target: values.target as string,
   }
+  // 系统网络事件只允许宿主采集器产生。
+  if (event.operation === "connection.os-policy") return undefined
   for (const key of ["plugin", "timestamp"] as const)
     if (typeof values[key] === "string" && values[key].length <= 4096)
       Reflect.set(event, key, values[key])

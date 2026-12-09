@@ -13,8 +13,8 @@ import {
 
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms))
 
-test("supported platform capabilities never advertise an OS sandbox", () => {
-  for (const platform of ["win32", "linux", "android"]) {
+test("managed mode is available on supported platforms and OS isolation is explicit", () => {
+  for (const platform of ["win32", "linux", "android", "darwin"]) {
     const result = capabilities(platform)
     assert.equal(result.platform, platform)
     assert.equal(result.supported, true)
@@ -22,9 +22,10 @@ test("supported platform capabilities never advertise an OS sandbox", () => {
     assert.equal(result.isolation, "managed-process")
     assert.ok(result.limitations.length >= 2)
     assert.doesNotThrow(() => assertPlatform("managed", platform))
-    if (platform === "android")
-      assert.throws(() => assertPlatform("os-sandbox", platform), /unavailable/)
-    else {
+    if (platform === "android" || platform === "darwin") {
+      assert.equal(capabilities(platform, "os-sandbox").osSandbox, false)
+      assert.throws(() => assertPlatform("os-sandbox", platform), /系统沙箱/)
+    } else {
       assert.doesNotThrow(() => assertPlatform("os-sandbox", platform))
       assert.equal(capabilities(platform, "os-sandbox").osSandbox, true)
     }
@@ -33,8 +34,8 @@ test("supported platform capabilities never advertise an OS sandbox", () => {
   assert.equal(capabilities("linux").processTree, "process-group")
 })
 
-test("macOS and unsupported platforms fail explicitly", () => {
-  for (const platform of ["darwin", "freebsd", "openbsd"]) {
+test("unsupported platforms fail explicitly", () => {
+  for (const platform of ["freebsd", "openbsd"]) {
     assert.equal(capabilities(platform).supported, false)
     assert.equal(capabilities(platform).processTree, "unsupported")
     assert.throws(() => assertPlatform("managed", platform), /不支持的平台/)

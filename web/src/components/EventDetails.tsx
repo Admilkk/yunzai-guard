@@ -10,6 +10,7 @@ import { UndoOperation } from "./Status"
 
 /** 返回事件来源（插件或运行时）的显示名称。 */
 export function eventSource(entry: AuditEntry): string {
+  if (entry.operation === "connection.os-policy") return "系统防火墙"
   if (entry.plugin === "unknown")
     return ["system", "coverage"].includes(entry.kind) ? "系统记录" : "未知来源"
   return entry.plugin
@@ -29,11 +30,13 @@ export function EventDetails({
   const evidence = entry?.details.event?.details
   const rule =
     entry?.ruleId ??
-    (entry?.kind === "self-protection"
-      ? "固定自保护"
-      : entry?.action === "info"
-        ? "—"
-        : "未记录规则来源")
+    (entry?.operation === "connection.os-policy"
+      ? "操作系统网络策略"
+      : entry?.kind === "self-protection"
+        ? "固定自保护"
+        : entry?.action === "info"
+          ? "—"
+          : "未记录规则来源")
   return (
     <>
       <Drawer
@@ -63,6 +66,20 @@ export function EventDetails({
               items={[
                 { key: "time", label: "时间", children: formatTime(entry.time, true) },
                 { key: "plugin", label: "来源", children: eventSource(entry) },
+                ...(entry.operation === "connection.os-policy" &&
+                Number.isSafeInteger(evidence?.pid)
+                  ? [{ key: "pid", label: "进程 PID", children: evidence.pid }]
+                  : []),
+                ...(entry.operation === "connection.os-policy" &&
+                evidence?.source === "linux-nftables"
+                  ? [
+                      {
+                        key: "packet-count",
+                        label: "本次采样",
+                        children: `${evidence.packets} 个数据包 · ${evidence.bytes} 字节`,
+                      },
+                    ]
+                  : []),
                 {
                   key: "kind",
                   label: "类型",

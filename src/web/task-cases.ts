@@ -129,6 +129,7 @@ export function readTaskCases(
   if (state.error) coverage.errors.push(state.error)
   const grouped = new Map<string, TaskCase>()
   for (const entry of entries) {
+    if (entry.operation === "connection.os-policy") continue
     let decision = samplePolicyDecision(entry, settings.rules)
     // 可确定的样本仍以宿主授权为准，原生清理等恢复约束可以覆盖显式规则。
     if (entry.kind === "self-protection" || !decision.uncertain) {

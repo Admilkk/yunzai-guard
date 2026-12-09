@@ -3,6 +3,52 @@ import test from "node:test"
 import { parseSettings, snapshotSettings } from "../dist/config/index.js"
 import { planSettingsUpdate } from "../dist/config/update.js"
 
+test("native network controls are opt-in and apply to the next worker generation", () => {
+  const active = parseSettings({})
+  assert.equal(active.monitor.nativeNetwork, false)
+  assert.equal(active.sandbox.egress, undefined)
+  const egress = {
+    defaultAction: "deny",
+    rules: [{ id: "web", address: "2001:db8::/32", port: 443, action: "audit" }],
+  }
+  assert.throws(() => parseSettings({ sandbox: { network: "host", egress } }), /os-sandbox/)
+  const next = parseSettings({
+    isolationMode: "os-sandbox",
+    sandbox: { network: "host", egress },
+    monitor: { nativeNetwork: true },
+  })
+  assert.deepEqual(next.sandbox.egress, egress)
+  assert.ok(Object.isFrozen(next.sandbox.egress.rules[0]))
+  const plan = planSettingsUpdate(active, next)
+  assert.deepEqual(plan.reloadFields, ["monitor", "isolationMode", "sandbox"])
+  assert.equal(plan.live.sandbox.egress, undefined)
+  assert.deepEqual(plan.candidate.sandbox.egress, egress)
+  for (const invalid of [
+    { defaultAction: null },
+    { defaultAction: "restart" },
+    { rules: [{ id: "hostname", action: "deny", address: "example.test" }] },
+    { rules: [{ id: "prefix", action: "deny", address: "192.0.2.0/33" }] },
+    { rules: [{ id: "scope", action: "deny", address: "fe80::1%eth0" }] },
+    { rules: [{ id: "port", action: "deny", port: 65536 }] },
+    { rules: [{ id: "protocol", action: "deny", protocol: "icmp" }] },
+    {
+      rules: [
+        { id: "duplicate", action: "allow" },
+        { id: "duplicate", action: "deny" },
+      ],
+    },
+  ]) {
+    assert.throws(
+      () =>
+        parseSettings({
+          isolationMode: "os-sandbox",
+          sandbox: { network: "host", egress: invalid },
+        }),
+      /settings\.sandbox\.egress/,
+    )
+  }
+})
+
 test("automatic control port normalizes to omission and reserved explicit ports remain invalid", () => {
   assert.deepEqual(parseSettings({ controlPort: 0 }), parseSettings({}))
   assert.equal(Object.hasOwn(parseSettings({ controlPort: 0 }), "controlPort"), false)

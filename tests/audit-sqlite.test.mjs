@@ -44,6 +44,34 @@ function event(plugin, patch = {}) {
   }
 }
 
+test("系统出站审计保留 Windows PID、Linux 计数和真实阻断结果", t => {
+  const { root, open } = fixture(t)
+  const sink = open()
+  const windows = { source: "windows-wfp", pid: 42, blocked: true }
+  const linux = { source: "linux-nftables", packets: 3, bytes: 192, blocked: false }
+  for (const [index, details] of [windows, linux].entries())
+    sink.record(
+      "audit",
+      {
+        event: event("unknown", {
+          operation: "connection.os-policy",
+          target: index === 0 ? "tcp://[2001:db8::1]:443" : "TCP / 192.0.2.0/24",
+          action: details.blocked ? "deny" : "audit",
+          details,
+        }),
+      },
+      index + 100,
+    )
+  const [allowed, denied] = readAudit(root, { kind: "network" }).items
+  assert.equal(denied.target, "tcp://[2001:db8::1]:443")
+  assert.equal(denied.blocked, true)
+  assert.equal(denied.action, "deny")
+  assert.deepEqual({ ...denied.details.event.details }, windows)
+  assert.equal(allowed.blocked, false)
+  assert.equal(allowed.action, "audit")
+  assert.deepEqual({ ...allowed.details.event.details }, linux)
+})
+
 test("SQLite 与面板保留工作进程报告的合并和溢出计数", t => {
   const { root, open } = fixture(t)
   const sink = open()

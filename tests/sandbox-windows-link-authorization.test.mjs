@@ -1,7 +1,8 @@
 import assert from "node:assert/strict"
 import fs from "node:fs"
 import path from "node:path"
-import { execFileSync } from "node:child_process"
+import childProcess, { execFileSync } from "node:child_process"
+import { syncBuiltinESMExports } from "node:module"
 import { fileURLToPath } from "node:url"
 import test from "node:test"
 import { compileWindowsSandbox, spawnWindowsSandbox } from "../dist/sandbox/windows.js"
@@ -67,28 +68,39 @@ for (const scenario of [
         exactFile: path.join(root, "config/business/state.json"),
       }
       const before = security(helper, paths)
-      const writeFile = fs.writeFileSync
+      const spawn = childProcess.spawn
       let intercepted = false,
         child
       const errors = []
       let ready = false
       // 模拟受信采集与原生 helper 启动之间的宿主修改，范围仅限新建无害夹具及其清单。
-      fs.writeFileSync = function (filename, data, ...rest) {
-        if (typeof filename === "string" && path.basename(filename) === "readonly-links.json") {
+      childProcess.spawn = function (executable, args, options) {
+        const index = args.indexOf("--readonly-links")
+        if (executable === helper && options?.cwd === root && index !== -1) {
+          const filename = args[index + 1]
+          assert.equal(path.basename(filename), "readonly-links.json")
           intercepted = true
-          const manifest = JSON.parse(String(data))
+          const manifest = JSON.parse(fs.readFileSync(filename, "utf8"))
+          assert.equal(manifest.root, root)
           if (scenario === "forged-source") manifest.links[0].from = "plugins/demo/unlisted"
           if (scenario === "forged-writable-file-target") manifest.links[0].to = "config/business"
-          const result = writeFile.call(this, filename, JSON.stringify(manifest), ...rest)
+          if (scenario.startsWith("forged-")) {
+            fs.chmodSync(filename, 0o600)
+            try {
+              fs.writeFileSync(filename, JSON.stringify(manifest))
+            } finally {
+              fs.chmodSync(filename, 0o400)
+            }
+          }
           if (scenario === "changed-target" || scenario === "not-a-junction") {
             fs.unlinkSync(alias)
             if (scenario === "changed-target") fs.symlinkSync(outside, alias, "junction")
             else fs.mkdirSync(alias)
           }
-          return result
         }
-        return writeFile.call(this, filename, data, ...rest)
+        return spawn.call(this, executable, args, options)
       }
+      syncBuiltinESMExports()
       try {
         child = spawnWindowsSandbox(
           root,
@@ -107,7 +119,8 @@ for (const scenario of [
           },
         )
       } finally {
-        fs.writeFileSync = writeFile
+        childProcess.spawn = spawn
+        syncBuiltinESMExports()
       }
       child.on("error", error => errors.push(error.message))
       child.on("sandbox-ready", () => {

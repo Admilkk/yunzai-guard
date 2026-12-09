@@ -27,6 +27,7 @@ import { installHostLog, pipeHostOutput, pruneHostLog } from "./log.js"
 import { loadSandboxSources } from "../plugin-sandbox/filesystem.js"
 import { monitorStatus, parseMonitorReport, type MonitorReport } from "../monitor/report.js"
 import { buildLinuxSandbox } from "../sandbox/linux.js"
+import { createLinuxNetworkScope, type LinuxNetworkScope } from "../sandbox/linux-network.js"
 import {
   spawnWindowsSandbox,
   type WindowsSandboxProcess,
@@ -58,6 +59,8 @@ import {
   type ProcessIdentity,
 } from "./platform.js"
 import { ResourceHistory, UsageWatch } from "./usage.js"
+import { WindowsNetworkEvents } from "./windows-network-events.js"
+import { LinuxNetworkWatch } from "./linux-network-watch.js"
 import { pendingDue, UpdateService, type UpdateResult } from "./update.js"
 import { AlertService } from "./alerts.js"
 import { SourceWatch } from "./sources.js"
@@ -103,6 +106,9 @@ interface Session {
   windowsTransportStats?: () => WindowsSandboxTransportCounters
   windowsCanonicalStats?: () => WindowsCanonicalStats
   usage?: UsageWatch
+  nativeNetwork?: WindowsNetworkEvents
+  linuxNetwork?: LinuxNetworkWatch
+  launchedAt: number
   /** 上一次监控报告中各插件处理调用的总数，用于判断业务是否空闲。 */
   calls?: number
   /** 控制台输入写入的业务进程标准输入，仅 Windows 冷接管时存在。 */
@@ -479,6 +485,24 @@ function status() {
     namespacePid: worker?.reportedPid,
     activeNodeRuntimes: worker?.broker.activeRuntimes ?? 0,
     usage: worker?.usage?.latest,
+    egress: runtimeSettings.sandbox.egress
+      ? process.platform === "win32" &&
+        worker?.handshaken &&
+        !worker.expectedExit &&
+        !worker.failure
+        ? { state: "active", source: "windows-wfp" }
+        : (worker?.linuxNetwork?.status ?? { state: "pending" })
+      : { state: "disabled" },
+    nativeNetwork: worker?.nativeNetwork?.status ?? {
+      state: !(
+        runtimeSettings.monitor.nativeNetwork ||
+        (process.platform === "win32" && runtimeSettings.sandbox.egress)
+      )
+        ? "disabled"
+        : process.platform === "win32"
+          ? "pending"
+          : "unsupported",
+    },
     monitoring: monitorStatus(
       runtimeSettings.protect.targets,
       worker?.monitor,
@@ -542,6 +566,55 @@ function watchUsage(session: Session): void {
     },
   )
   session.usage.start()
+}
+
+/** 保留系统防火墙的实际判定与事件时间，事件由宿主直接送入审计。 */
+function recordNetworkPolicy(
+  session: Session,
+  target: string,
+  blocked: boolean,
+  evidence: Record<string, unknown>,
+  time?: number,
+  ruleId?: string,
+): void {
+  if (session !== worker) return
+  auditBuffer.offer(
+    {
+      type: "audit",
+      time,
+      details: {
+        generation: session.generation,
+        event: {
+          kind: "network",
+          operation: "connection.os-policy",
+          target,
+          plugin: "unknown",
+          action: blocked ? "deny" : "audit",
+          ...(ruleId === undefined ? {} : { ruleId }),
+          details: { ...evidence, blocked },
+        },
+      },
+    },
+    { critical: blocked },
+  )
+}
+
+function watchNativeNetwork(session: Session, pid: number): void {
+  if (
+    process.platform !== "win32" ||
+    !(session.settings.monitor.nativeNetwork || session.settings.sandbox.egress)
+  )
+    return
+  session.nativeNetwork = new WindowsNetworkEvents(pid, session.launchedAt, event => {
+    recordNetworkPolicy(
+      session,
+      `${event.protocol}://${event.remote}`,
+      event.outcome === "blocked",
+      { source: "windows-wfp", pid: event.pid },
+      event.timestamp,
+    )
+  })
+  session.nativeNetwork.start()
 }
 
 /** 向业务进程发送 IPC 消息，失败时标记该会话故障。 */
@@ -609,6 +682,7 @@ function onMessage(session: Session, raw: unknown): void {
         throw new Error("hello")
       session.handshaken = true
       session.reportedPid = Number(message.pid)
+      watchNativeNetwork(session, session.reportedPid)
       session.verifyControl = createControlVerifier(
         session.controlKey,
         session.generation,
@@ -799,6 +873,8 @@ async function startWorker(): Promise<void> {
     "start",
   ]
   let child: ChildProcess | undefined
+  let linuxNetworkScope: LinuxNetworkScope | undefined
+  let launchedAt: number
   const ownChild = (
     original: ChildProcess,
     resources: Pick<
@@ -811,6 +887,7 @@ async function startWorker(): Promise<void> {
       sandboxSources,
       child: original,
       generation: currentGeneration,
+      launchedAt,
       online: false,
       handshaken: false,
       preloaded: false,
@@ -830,6 +907,7 @@ async function startWorker(): Promise<void> {
     })
     original.once("exit", (code, signal) => {
       current.usage?.stop()
+      current.nativeNetwork?.stop()
       record("worker-exit", {
         workerPid: original.pid,
         generation: currentGeneration,
@@ -857,10 +935,12 @@ async function startWorker(): Promise<void> {
     await broker.listen(
       process.platform === "win32" && sessionSettings.isolationMode === "os-sandbox",
     )
+    launchedAt = Date.now()
     if (sessionSettings.isolationMode === "os-sandbox" && process.platform === "win32") {
       const sandbox = spawnWindowsSandbox(root, sessionSettings, {
         executable: process.execPath,
         wholeProject: true,
+        egress: sessionSettings.sandbox.egress,
         args,
         env,
         runtimeManifest: broker.manifestPath,
@@ -909,7 +989,11 @@ async function startWorker(): Promise<void> {
       if ("statusFd" in spec) stdio[spec.statusFd] = "pipe"
       const allocationErrors: unknown[] = []
       try {
-        child = spawn(spec.executable, spec.args, {
+        const egress = sessionSettings.sandbox.egress
+        const policy = egress ? createLinuxNetworkScope(egress) : undefined
+        linuxNetworkScope = policy
+        const launch = policy?.command(spec.executable, spec.args)
+        child = spawn(launch?.command ?? spec.executable, launch?.args ?? spec.args, {
           cwd: root,
           env: spec.env,
           detached: process.platform !== "win32",
@@ -917,6 +1001,20 @@ async function startWorker(): Promise<void> {
           stdio,
         })
         const current = ownChild(child)
+        if (policy && egress) {
+          current.linuxNetwork = new LinuxNetworkWatch(policy, egress, summary => {
+            const { ruleId, target, blocked, packets, bytes } = summary
+            recordNetworkPolicy(
+              current,
+              target,
+              blocked,
+              { source: "linux-nftables", packets, bytes },
+              undefined,
+              ruleId,
+            )
+          })
+          current.linuxNetwork.start()
+        }
         current.waitOutput = pipeHostOutput(child)
         if (consoleInput && child.stdin) {
           child.stdin.on("error", () => {})
@@ -944,7 +1042,13 @@ async function startWorker(): Promise<void> {
       if (session) {
         session.failure ||= "worker-startup-initialization-failed"
         await stopWorker()
-      } else await broker.close()
+      } else {
+        try {
+          linuxNetworkScope?.close()
+        } finally {
+          await broker.close()
+        }
+      }
     } catch (cleanupError) {
       throw new AggregateError([error, cleanupError], M.host.workerStartupCleanup)
     }
@@ -984,6 +1088,7 @@ async function stopWorker(): Promise<void> {
   if (!session) return
   const settings = session.settings
   session.expectedExit = true
+  session.nativeNetwork?.stop()
   // 观察失败不能阻止关闭已经持有的资源。
   if (!session.closeAudit && process.platform === "win32" && settings.isolationMode === "managed") {
     try {
@@ -1038,6 +1143,7 @@ async function stopWorker(): Promise<void> {
     }),
   )
   await attempt("os-scope-exit", () => session.waitScopeExit?.())
+  await attempt("linux-network-scope", () => session.linuxNetwork?.close())
   await attempt("worker-output", () => session.waitOutput?.(settings.shutdownTimeout))
   await attempt("audit-tail", () => session.audit.flush())
   lastAuditPermit = session.audit.closePermitForHost()

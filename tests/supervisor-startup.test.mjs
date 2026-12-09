@@ -153,6 +153,7 @@ function fixture(options = {}) {
     },
     settings: {
       isolationMode: options.mode || "os-sandbox",
+      sandbox: options.egress ? { egress: { rules: [], defaultAction: "deny" } } : {},
       handshakeTimeout: 5000,
       startupTimeout: 15000,
       shutdownTimeout: 10000,
@@ -209,9 +210,34 @@ function fixture(options = {}) {
     authorizeHostEvent: (_, value) => value,
     auditEvent: value => value,
     buildLinuxSandbox: () => spec,
+    createLinuxNetworkScope() {
+      steps.push("network-install")
+      if (options.networkSetupError) throw options.networkSetupError
+      return {
+        command() {
+          steps.push("network-wrap")
+          return { command: "owned-network-wrapper", args: [] }
+        },
+        close() {
+          steps.push("network-close")
+        },
+      }
+    },
+    LinuxNetworkWatch: class {
+      constructor(scope) {
+        this.scope = scope
+      }
+      start() {
+        steps.push("network-watch")
+      }
+      close() {
+        this.scope.close()
+      }
+    },
     pipeHostOutput: () => async () => {},
-    spawn() {
+    spawn(executable) {
       steps.push("spawn")
+      if (options.egress) assert.equal(executable, "owned-network-wrapper")
       if (options.spawnError) throw options.spawnError
       return child
     },
@@ -319,6 +345,26 @@ test("spawn failure and launch-FD release failure are both retained without an i
   })
   assert.deepEqual(f.steps, ["listen", "spawn", "release-launch-fds", "broker-close"])
   assert.equal(f.context.worker, undefined)
+})
+
+test("Linux egress setup failure releases launch resources before business code can start", async () => {
+  const error = new Error("egress unavailable")
+  const f = fixture({ egress: true, networkSetupError: error })
+  await assert.rejects(f.startWorker(), failure => failure === error)
+  assert.deepEqual(f.steps, ["listen", "network-install", "release-launch-fds", "broker-close"])
+})
+
+test("Linux egress remains installed until worker scope exit and is released on spawn failure", async () => {
+  const observation = new Error("observation failure")
+  const owned = fixture({ egress: true, observeError: observation })
+  await assert.rejects(owned.startWorker(), failure => failure === observation)
+  assert.ok(owned.steps.indexOf("network-install") < owned.steps.indexOf("spawn"))
+  assert.ok(owned.steps.indexOf("scope-wait") < owned.steps.indexOf("network-close"))
+
+  const failure = new Error("spawn failure")
+  const unowned = fixture({ egress: true, spawnError: failure })
+  await assert.rejects(unowned.startWorker(), error => error === failure)
+  assert.ok(unowned.steps.includes("network-close"))
 })
 
 test("a child is owned before observe/release failure and its early error cannot escape", async () => {

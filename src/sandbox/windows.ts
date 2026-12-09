@@ -142,6 +142,8 @@ export interface WindowsSandboxLaunch {
   sessionKey?: string
   /** 整进程沙箱禁止授权核心及插件源码目录。 */
   wholeProject?: boolean
+  /** 在工作进程启动前安装该 AppContainer 的出站策略。 */
+  egress?: import("../shared/types.js").EgressPolicy
   /** 协调原 data/config/temp 精确目录授权的内部元数据。 */
   sharedWritablePaths?: string[]
   /** 已接受的来源摘要，复制到会话后须再次核验。 */
@@ -172,6 +174,7 @@ export const windowsSandboxSourceNames = Object.freeze([
   "GuardSharedLabels.cs",
   "GuardDeniedDirectories.cs",
   "CanonicalMetadata.cs",
+  "GuardNetworkPolicy.cs",
 ])
 /** 列出 Windows 沙箱辅助程序的构建输入及其摘要。 */
 function windowsSandboxBuildInputs(repository: string) {
@@ -517,6 +520,13 @@ export function spawnWindowsSandbox(
       "--network",
       settings.sandbox?.network ?? "none",
     ]
+    if (options.egress) {
+      if (!options.wholeProject || settings.sandbox?.network !== "host")
+        throw new Error("Windows 出站规则需要启用整进程沙箱和 host 网络")
+      const policyFile = path.join(session, "egress.json")
+      writeOwned(policyFile, stringify(options.egress))
+      args.push("--egress-policy", policyFile)
+    }
     if (options.canonicalMetadataProtocol === 1) args.push("--canonical-metadata", "1")
     if (runtimeManifest) {
       const manifest = parse(readFile(runtimeManifest, "utf8")) as {
@@ -705,6 +715,8 @@ export function spawnWindowsSandbox(
         if (frame.type === "ready") {
           if (!Number.isSafeInteger(frame.pid) || frame.appContainer !== true)
             throw new Error(M.sandbox.identity)
+          if (options.egress && frame.egressPolicy !== true)
+            throw new Error("Windows 出站规则未确认安装")
           child.sandboxPid = Number(frame.pid)
           canonical.record("ready", frame.canonicalMetadata)
           child.emit("sandbox-ready", frame)

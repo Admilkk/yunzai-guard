@@ -9,6 +9,8 @@ import { M } from "../shared/messages.js"
 
 /** 只准备当前模式确实需要的组件，不安装系统服务或提升权限。 */
 export async function prepareDependencies(settings: GuardSettings) {
+  if (settings.sandbox.egress && process.platform !== "linux" && process.platform !== "win32")
+    throw new Error("sandbox.egress 需要 Linux 或 Windows 系统沙箱")
   const repository = fileURLToPath(new URL("../../", import.meta.url))
   const node = await prepareNode(repository)
   const result: Record<string, unknown> = {

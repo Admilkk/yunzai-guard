@@ -17,6 +17,7 @@ export const ruleScenes = [
 export function canCreateRule(entry: AuditEntry): boolean {
   return (
     entry.action !== "info" &&
+    entry.operation !== "connection.os-policy" &&
     !["self-protection", "coverage", "system", "guard", "runtime"].includes(entry.kind)
   )
 }

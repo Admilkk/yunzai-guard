@@ -4,6 +4,16 @@ import { parseSettings } from "../dist/config/index.js"
 import { evaluatePolicy } from "../dist/config/policy.js"
 import { authorizeHostEvent } from "../dist/host/event-policy.js"
 
+test("worker events cannot claim the host firewall operation", () => {
+  const event = {
+    kind: "network",
+    operation: "connection.os-policy",
+    target: "tcp://192.0.2.1:443",
+    action: "deny",
+  }
+  assert.equal(authorizeHostEvent(parseSettings({}), event), undefined)
+})
+
 test("default host policy cannot be promoted by core IPC action or sandbox operation names", () => {
   const settings = parseSettings({})
   for (const event of [

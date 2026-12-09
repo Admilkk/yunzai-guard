@@ -4,7 +4,7 @@ import path from "node:path"
 import { test } from "node:test"
 import { execFileSync } from "node:child_process"
 import { fileURLToPath } from "node:url"
-import { spawnWindowsSandbox } from "../dist/sandbox/windows.js"
+import { compileWindowsSandbox, spawnWindowsSandbox } from "../dist/sandbox/windows.js"
 
 const supported = process.platform === "win32"
 const repository = path.dirname(path.dirname(fileURLToPath(import.meta.url)))
@@ -24,6 +24,8 @@ test(
     timeout: 40000,
   },
   () => {
+    // The production cache can create the common private parent before the label store exists.
+    compileWindowsSandbox()
     execFileSync(process.execPath, [path.join(repository, "tests/windows-sandbox-probe.mjs")], {
       windowsHide: true,
       stdio: "pipe",

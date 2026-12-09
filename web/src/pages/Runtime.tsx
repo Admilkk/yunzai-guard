@@ -7,6 +7,24 @@ import { useMediaQuery } from "../lib/use-media-query"
 import { FieldLabel } from "../components/FieldHelp"
 import { AlertSettings, BaselineSettings, SourceSettings } from "./RuntimeExtras"
 
+const nativeNetworkStates: Record<string, string> = {
+  disabled: "已关闭",
+  unsupported: "当前平台暂不支持",
+  pending: "等待系统记录",
+  active: "正在读取",
+  partial: "记录覆盖不完整",
+  unavailable: "无法读取系统安全日志",
+}
+
+const nativeNetworkReasons: Record<string, string> = {
+  "access-denied": "当前宿主账号缺少 Security 日志读取权限",
+  "read-failed": "系统日志查询失败",
+  "no-matching-events": "尚无可确认的出站事件，请核对系统 WFP 审计配置",
+  "record-limit": "本次查询超过记录上限",
+  "process-scope": "部分进程身份未确认",
+  "log-reset": "检测到系统日志重置",
+}
+
 /** 控制端口设置。 */
 function ControlPort() {
   const { draft, update, saving } = useConsole()
@@ -58,6 +76,9 @@ function ControlPort() {
 function Monitoring() {
   const { overview, update, saving } = useConsole()
   const defaults = overview?.defaults?.protectTargets
+  const network = overview?.status?.nativeNetwork
+  const networkState = nativeNetworkStates[network?.state]
+  const networkReason = nativeNetworkReasons[network?.reason]
   return (
     <Card
       title="业务监控"
@@ -83,6 +104,14 @@ function Monitoring() {
         options={fileOptions}
       />
       <ConfigField label="系统层观察" path={["monitor", "process"]} type="switch" />
+      <ConfigField
+        label="Windows 防火墙出站审计"
+        path={["monitor", "nativeNetwork"]}
+        type="switch"
+      />
+      {networkState && (
+        <p role="status">{[networkState, networkReason].filter(Boolean).join(" · ")}</p>
+      )}
       <ConfigField label="函数变化监控" path={["protect", "enabled"]} type="switch" />
       <ConfigField
         label="监控入口保护"
@@ -283,9 +312,10 @@ function HostLog() {
 
 /** 运行隔离设置。 */
 function Isolation() {
-  const { draft } = useConsole()
+  const { draft, overview } = useConsole()
   const reduced = useReducedMotion()
   const sandboxed = draft.isolationMode === "os-sandbox"
+  const egress = overview?.status?.egress
   return (
     <Card title="运行隔离" className="setting-section">
       <ConfigField
@@ -321,6 +351,12 @@ function Isolation() {
               path={["sandbox", "bwrapPath"]}
               placeholder="自动检测"
             />
+            {egress?.state && egress.state !== "disabled" && (
+              <p role="status">
+                系统出站规则 ·{" "}
+                {egress.state === "active" ? "已应用" : nativeNetworkStates[egress.state]}
+              </p>
+            )}
           </motion.div>
         )}
       </AnimatePresence>

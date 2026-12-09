@@ -38,6 +38,7 @@ export const operationNames: Record<string, string> = {
   "dns.resolve*": "DNS 查询（全部）",
   "native.load": "加载原生扩展",
   "connection.observed": "系统观察到连接",
+  "connection.os-policy": "系统防火墙连接判定",
   "fs.writeFile": "写入文件",
   "fs.appendFile": "追加文件",
   "fs.readFile": "读取文件",

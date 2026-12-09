@@ -168,7 +168,10 @@ internal static partial class GuardSandbox
             if (!acl.AreAccessRulesProtected) throw new IOException("Shared label directory must disable ACL inheritance");
             ValidatePrivateAcl(acl);
             string label = ReadLabel(current);
-            if (label != "S:(ML;OICI;NW;;;ME)" && label != "S:AI(ML;OICI;NW;;;ME)") throw new IOException("Shared label metadata integrity label changed externally");
+            // PrepareBrokerCache may create the owner-private common parent with the implicit medium label.
+            // Only the common parent accepts that representation. Label-store directories require their own ACE.
+            bool commonParentDefault = name == "YunzaiGuard" && IsEquivalentEmptyLabel(label, "");
+            if (!commonParentDefault && label != "S:(ML;OICI;NW;;;ME)" && label != "S:AI(ML;OICI;NW;;;ME)") throw new IOException("Shared label metadata integrity label changed externally");
         }
         if (Inside(current, root) || Inside(root, current)) throw new IOException("Shared label metadata cannot overlap the sandbox project");
         return current;
@@ -183,6 +186,17 @@ internal static partial class GuardSandbox
         finally { CloseHandle(handle); }
         ValidatePrivateAcl(File.GetAccessControl(path));
     }
+    private static FileStream OpenSharedMetadata(string filename, FileMode mode)
+    {
+        var security = new FileSecurity();
+        var owner = SharedOwner();
+        security.SetOwner(owner);
+        security.SetAccessRuleProtection(true, false);
+        foreach (SecurityIdentifier sid in new[] { owner, new SecurityIdentifier("S-1-5-18") })
+            security.AddAccessRule(new FileSystemAccessRule(sid, FileSystemRights.FullControl, AccessControlType.Allow));
+        return new FileStream(filename, mode, FileSystemRights.ReadData | FileSystemRights.WriteData | FileSystemRights.ReadPermissions,
+            FileShare.None, 4096, FileOptions.None, security);
+    }
     private static FileStream SharedStoreLock(string filename)
     {
         DateTime end = DateTime.UtcNow.AddSeconds(30);
@@ -192,12 +206,12 @@ internal static partial class GuardSandbox
             {
                 try { CheckNoReparseParents(filename); }
                 catch (FileNotFoundException) { CheckNoReparseParents(Path.GetDirectoryName(filename)); }
-                var stream = new FileStream(filename, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
+                var stream = OpenSharedMetadata(filename, FileMode.OpenOrCreate);
                 try
                 {
                     CheckNoReparseParents(filename);
                     InspectExactFile(stream.SafeFileHandle.DangerousGetHandle());
-                    ValidatePrivateAcl(File.GetAccessControl(filename)); return stream;
+                    ValidatePrivateAcl(stream.GetAccessControl()); return stream;
                 }
                 catch { stream.Dispose(); throw; }
             }
@@ -235,7 +249,7 @@ internal static partial class GuardSandbox
         string temporary = filename + "." + Guid.NewGuid().ToString("N") + ".tmp";
         try
         {
-            using (var stream = new FileStream(temporary, FileMode.CreateNew, FileAccess.Write, FileShare.None)) { stream.Write(bytes, 0, bytes.Length); stream.Flush(true); }
+            using (var stream = OpenSharedMetadata(temporary, FileMode.CreateNew)) { stream.Write(bytes, 0, bytes.Length); stream.Flush(true); }
             if (File.Exists(filename)) { ValidateSharedMetadataFile(filename); File.Replace(temporary, filename, null); }
             else File.Move(temporary, filename);
         }

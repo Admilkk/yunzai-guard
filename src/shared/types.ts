@@ -33,6 +33,7 @@ export interface GuardSettings {
     network: "none" | "host"
     writablePaths: string[]
     bwrapPath?: string
+    egress?: EgressPolicy
   }
   recovery: { maxRestarts: number; windowMs: number; baseDelayMs: number; maxDelayMs: number }
   audit: {
@@ -56,6 +57,8 @@ export interface GuardSettings {
     files: "off" | "write" | "all"
     /** 宿主定期采样业务进程树的系统层 I/O 与 TCP 连接，覆盖原生扩展。 */
     process: boolean
+    /** 读取宿主操作系统记录的出站连接判定。 */
+    nativeNetwork: boolean
   }
   /** 版本检查与通知；应用更新必须由主人触发。 */
   update: {
@@ -116,6 +119,19 @@ export interface GuardSettings {
     targets: string[]
     monitorInstrumentation: boolean
   }
+}
+
+export type EgressAction = "audit" | "allow" | "deny"
+export interface EgressRule {
+  id: string
+  action: EgressAction
+  address?: string
+  port?: number
+  protocol?: "tcp" | "udp"
+}
+export interface EgressPolicy {
+  rules: readonly EgressRule[]
+  defaultAction: EgressAction
 }
 
 export type EmitEvent = (event: GuardEvent) => void

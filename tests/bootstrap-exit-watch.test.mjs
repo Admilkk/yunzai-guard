@@ -161,7 +161,7 @@ test(
     const b = await fixture(t, false)
     await assert.rejects(
       watchBootstrapExit(a.ids.root, b.ids.root, 10000),
-      /不是原进程的直接子进程|父进程不符/,
+      /不是原进程的直接子进程|父进程不符|Owned Redis is not a direct bootstrap child/,
     )
     assert.equal(live(a.root), true)
     assert.equal(live(b.root), true)
@@ -200,14 +200,14 @@ test(
   "bootstrap exit watch refuses invalid or absent process identities",
   { skip: !supported },
   async () => {
-    for (const [root, child, timeout] of [
-      [0, null, 1000],
-      [process.pid, null, 1000],
-      [2, 2, 1000],
-      [2, null, 0],
-      [2, null, Infinity],
+    for (const [root, child] of [
+      [0, null],
+      [process.pid, null],
+      [2, 2],
     ])
-      await assert.rejects(watchBootstrapExit(root, child, timeout), /Invalid/)
+      await assert.rejects(watchBootstrapExit(root, child, 1000), /PID 无效/)
+    for (const timeout of [0, Infinity])
+      await assert.rejects(watchBootstrapExit(2, null, timeout), /退出观察超时值无效/)
     await assert.rejects(watchBootstrapExit(2147483647, null, 5000))
   },
 )

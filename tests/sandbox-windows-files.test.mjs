@@ -183,12 +183,12 @@ test(
         options,
       )
     assert.throws(() => launch("config/missing.yaml"), /ENOENT/)
-    assert.throws(() => launch("config/bot.yaml"), /protected core/)
+    assert.throws(() => launch("config/bot.yaml"), /受保护的核心配置文件/)
     assert.throws(() => launch("data/yunzai-guard/private.json"), /Guard/)
     const original = path.join(root, "config/KOOK.yaml"),
       alias = path.join(root, "config/linked.yaml")
     fs.linkSync(original, alias)
-    assert.throws(() => launch("config/linked.yaml"), /single-link/)
+    assert.throws(() => launch("config/linked.yaml"), /单链接普通文件/)
     fs.unlinkSync(alias)
     const junction = path.join(root, "config/linked-dir")
     fs.symlinkSync(path.join(root, "plugins/fixture"), junction, "junction")

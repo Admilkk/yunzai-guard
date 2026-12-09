@@ -10,6 +10,7 @@ const names = [
   "GuardSharedLabels.cs",
   "GuardDeniedDirectories.cs",
   "CanonicalMetadata.cs",
+  "GuardNetworkPolicy.cs",
 ]
 const digest = createHash("sha256")
 for (const name of names)

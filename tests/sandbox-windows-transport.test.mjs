@@ -169,7 +169,10 @@ test("Windows native stdin bounds real queued bytes, reports callback rejection 
     () => writeWindowsSandboxControl(stream, true, { text: "中".repeat(22000) }, counters),
     /帧过大/,
   )
-  assert.throws(() => writeWindowsSandboxControl(stream, false, message, counters), /disconnected/)
+  assert.throws(
+    () => writeWindowsSandboxControl(stream, false, message, counters),
+    /沙箱代理已断开/,
+  )
   assert.deepEqual(counters, {
     offered: 5,
     accepted: 1,
@@ -264,16 +267,17 @@ test("Windows disposal waits for original exit and cleanup even when stop cannot
 })
 
 test("Windows disposal preserves a cleanup rejection after original exit and reports unconfirmed exhaustion", async () => {
+  const cleanupError = new Error("journal retained")
   await assert.rejects(
     disposeWindowsSandboxProcess({
       stop() {},
       hasExited: () => true,
       kill: () => assert.fail("already exited"),
       exited: Promise.resolve(),
-      cleanup: Promise.reject(new Error("journal retained")),
+      cleanup: Promise.reject(cleanupError),
       timeout: 100,
     }),
-    error => error.errors.some(item => /日志保留在/.test(item.message)),
+    error => error instanceof AggregateError && error.errors.includes(cleanupError),
   )
   let kills = 0
   await assert.rejects(

@@ -17,7 +17,7 @@ sandbox:
     - config/config
 ```
 
-示例沿用默认运行目录。需要访问宿主或外部 IP 网络的业务应选择 `host` 并评估服务端权限。`host` 不限制目的地址。审计规则的允许或记录动作不能扩大系统权限。
+示例沿用默认运行目录。需要访问宿主或外部 IP 网络的业务可选择 `host`。启用 `sandbox.egress` 后，系统会按配置限制出站目的地。JS 审计规则的允许或记录动作不能扩大系统权限。
 
 `writablePaths` 使用项目内相对路径，最多 32 项。核心、插件源码、依赖和 Git 目录不能作为额外可写范围；Guard 控制目录始终受保护。路径、链接、文件类型和平台能力在启动时再次校验，不能通过字符串配置绕过系统检查。
 
@@ -35,6 +35,34 @@ Linux 依赖所需的 user、mount、PID、IPC、UTS 等命名空间和系统调
 Linux 整进程沙箱的 `none` 隔离宿主及外部 IP 网络。挂载范围中可见的路径型 Unix 套接字仍按文件权限和服务授权访问，Guard 的审计通道也通过本地 IPC 工作。部署时应按服务授权评估挂载范围内的本地端点。
 
 Windows `host` 网络能力不会自动添加系统 loopback 豁免，因此不能据此保证连接宿主 Redis 等本机服务。外部 Node 路径和依赖解析也需通过平台检查，不能为兼容而扩大系统根目录权限。
+
+### 工作进程出站规则
+
+Linux 和 Windows 可在整进程沙箱中设置 `sandbox.egress`。策略覆盖处于同一沙箱范围的工作进程和后代，包括原生扩展与其他二进制发起的 IP 流量。可在面板「高级 → 原始配置」编辑，保存后随工作进程换代生效。
+
+```yaml
+isolationMode: os-sandbox
+sandbox:
+  network: host
+  egress:
+    defaultAction: audit
+    rules:
+      - id: restricted-destination
+        address: 192.0.2.0/24
+        protocol: tcp
+        port: 443
+        action: deny
+```
+
+规则按顺序采用首条匹配。地址支持 IPv4、IPv6 和 CIDR，协议可选 TCP 或 UDP。省略选择条件会扩大匹配范围，填写端口而未填写协议时同时匹配 TCP 和 UDP。`audit` 与 `allow` 允许流量通过 Guard 策略，`deny` 拒绝。未命中时使用 `defaultAction`，省略时默认为 `audit`。其他系统防火墙仍可拒绝流量。
+
+**Windows** 使用 WFP 动态会话，将过滤器绑定到该代 AppContainer 身份，在业务启动前安装。宿主需要以能够管理 WFP 的权限运行。安装失败会中止启动。规则检查由 AppContainer 发起的新连接。宿主服务代发请求和入站连接的响应由系统其他策略管理。Windows 的连接审计依赖 Security 日志中的 WFP 事件。系统按自身审计配置记录允许和拒绝结果，包含 `allow` 与 `audit` 的连接。Guard 不会修改系统审计配置。 [监控说明](MONITORING.md#系统层观察)
+
+Windows 沙箱的临时目录需由宿主账号控制，并使用 Windows 可正常编辑的 ACL。现有临时目录的 ACL 不规范时，可在启动宿主的进程环境中指定专用 `TEMP` 和 `TMP`。
+
+**Linux** 需要统一 cgroup v2、支持 `socket cgroupv2` 的内核与 nftables，并需要创建子 cgroup 和管理 nftables 的权限。安装规则或加入 cgroup 失败会中止启动。面板以规则为单位展示 `audit` 与 `deny` 命中的包数和字节数。通配条件和默认规则只显示汇总，无法列出逐个目的地址。Unix 套接字和宿主代理的上游流量由相应服务的权限约束。
+
+Linux 出站数据包也包括业务监听端口发送的响应。Guard 正常停机时在业务范围退出后清理 cgroup 和对应的 nftables 表。宿主被强制终止时可能留下该代的独立规则和 cgroup。系统防火墙规则被外部修改或移除后，Guard 会将采集状态标为覆盖不完整。
 
 ## 启动与退出
 

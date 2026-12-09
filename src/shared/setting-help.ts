@@ -230,6 +230,11 @@ export const settingHelp: Record<string, SettingHelp> = {
       "宿主定期从进程外读取业务进程树的读写字节与 TCP 连接，覆盖原生扩展；新的外部连接写入审计。只观察，不拦截。",
     default: "开启。Linux 每 10 秒，Windows 每 30 秒。",
   },
+  "monitor.nativeNetwork": {
+    description:
+      "Windows 下读取系统已有的防火墙出站审计，用于查看工作进程的连接和系统判定。启用前需配置系统审计和日志读取权限。",
+    default: "关闭。",
+  },
   "update.check": {
     description: "定期读取公开发布信息，发现新版本后提示。只检查，不会自动安装。",
     default: "开启。",

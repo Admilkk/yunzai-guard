@@ -136,3 +136,18 @@ test("output drain is bounded and reports source errors", async t => {
   source.destroy(new Error("output failure"))
   await assert.rejects(drain(100), /output failure/)
 })
+
+test("broken output consumer does not prevent draining worker output", async () => {
+  const stdout = new PassThrough()
+  const consumer = new Writable({
+    write(_chunk, _encoding, done) {
+      done(Object.assign(new Error("consumer disconnected"), { code: "EPIPE" }))
+    },
+  })
+  consumer.on("error", () => {})
+  const drain = pipeHostOutput({ stdout, stderr: null }, consumer)
+  stdout.end(Buffer.alloc(64 * 1024))
+  await drain(1000)
+  assert.equal(consumer.errored?.code, "EPIPE")
+  assert.equal(stdout.readableEnded, true)
+})
