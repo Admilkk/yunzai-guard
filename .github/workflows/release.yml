@@ -1,20 +1,26 @@
 name: Release
 
-# 推送到 main 时由 release-please 按约定式提交维护一个“发布 PR”（版本号与更新日志）。
-# 合并该 PR 后自动打标签并创建 Release，正文即本版更新日志；随后测试、构建并上传安装包。
-# 手动运行并填写已有标签，可为该 Release 重新构建并覆盖上传安装包。
+# 合并发布 PR 仅更新版本和更新日志，不创建可见的版本。生产发布必须明确选中 main 的完整提交。
 on:
   push:
     branches: [main]
   workflow_dispatch:
     inputs:
-      tag:
-        description: 重新上传安装包的已有标签，例如 v1.1.0
+      candidate:
+        description: 必须等于当前 main 的 40 位提交 SHA
+        type: string
         required: true
+      tag:
+        description: 和 package.json / release-please 清单一致的新版本，例如 v1.7.0
+        type: string
+        required: true
+      publish:
+        description: 通过所有验收后才上传并发布；默认只验证，不上传
+        type: boolean
+        default: false
 
 permissions:
-  contents: write
-  pull-requests: write
+  contents: read
 
 concurrency:
   group: release
@@ -22,88 +28,183 @@ concurrency:
 
 jobs:
   please:
-    if: github.event_name == 'push'
+    if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && github.repository == 'Admilkk/yunzai-guard' }}
     runs-on: ubuntu-latest
-    outputs:
-      created: ${{ steps.release.outputs.release_created }}
-      tag: ${{ steps.release.outputs.tag_name }}
+    permissions:
+      contents: write
+      pull-requests: write
     steps:
-      - id: release
-        uses: googleapis/release-please-action@v4
+      - uses: googleapis/release-please-action@v4
         with:
           config-file: .release-please-config.json
           manifest-file: .release-please-manifest.json
+          skip-github-release: true
 
-  test:
-    needs: please
-    if: always() && (needs.please.outputs.created == 'true' || github.event_name == 'workflow_dispatch')
-    name: test (${{ matrix.os }})
+  regression:
+    if: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && github.repository == 'Admilkk/yunzai-guard' }}
+    name: Release regression (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 32
     strategy:
+      fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest]
+        include:
+          - os: ubuntu-latest
+            node_arch: x64
+          - os: ubuntu-24.04-arm
+            node_arch: arm64
+          - os: windows-latest
+            node_arch: x64
+          - os: windows-11-arm
+            node_arch: arm64
+    env:
+      CANDIDATE: ${{ inputs.candidate }}
+      TAG: ${{ inputs.tag }}
+      NODE_ARCH: ${{ matrix.node_arch }}
     steps:
       - uses: actions/checkout@v5
         with:
-          ref: ${{ inputs.tag || needs.please.outputs.tag }}
+          ref: ${{ github.sha }}
+          persist-credentials: false
       - uses: actions/setup-node@v5
         with:
           node-version: 24.22.1
+          architecture: ${{ matrix.node_arch }}
           cache: npm
-      # 托管 runner 的 TEMP 为 8.3 短路径，与 realpath 不一致，会触发路径校验。
+      - name: Check the selected commit, release version and architecture
+        run: |
+          node -e "const a=require('node:assert/strict'),e=process.env,p=require('./package.json').version; a.match(e.CANDIDATE,/^[a-f0-9]{40}$/); a.equal(e.CANDIDATE,e.GITHUB_SHA); a.equal(require('node:child_process').execFileSync('git',['rev-parse','HEAD'],{encoding:'utf8'}).trim(),e.CANDIDATE); a.equal(e.TAG,'v'+p); a.equal(require('./.release-please-manifest.json')['.'],p); a.equal(process.arch,e.NODE_ARCH)"
       - if: runner.os == 'Windows'
+        shell: pwsh
         run: |
           "TEMP=$env:RUNNER_TEMP" >> $env:GITHUB_ENV
           "TMP=$env:RUNNER_TEMP" >> $env:GITHUB_ENV
       - run: npm ci --include=dev
       - run: npm run check
       - run: npm run test:unit
+      - run: node scripts/test.mjs platform
+      - name: Real Linux kernel sandbox and egress
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          set -euo pipefail
+          node scripts/build-bubblewrap.mjs --arch "$NODE_ARCH"
+          sudo install -D -m 755 "native/bubblewrap/bin/linux-$NODE_ARCH/bwrap" /usr/local/lib/yunzai-guard-ci/bwrap
+          sudo env PATH="$PATH" GUARD_TEST_LINUX_SANDBOX=1 GUARD_TEST_BWRAP_PATH=/usr/local/lib/yunzai-guard-ci/bwrap "$(command -v node)" --test --test-concurrency=1 tests/sandbox-linux.test.mjs
+          sudo apt-get update
+          sudo apt-get install -y nftables iproute2 gcc
+          GUARD_TEST_BWRAP_PATH=/usr/local/lib/yunzai-guard-ci/bwrap bash scripts/test-linux-network-scope.sh
+      - name: Native Windows ARM original-child identity
+        if: runner.os == 'Windows' && matrix.node_arch == 'arm64'
+        shell: pwsh
+        env:
+          GUARD_TEST_NATIVE_REAL: "1"
+        run: |
+          New-Item -ItemType Directory -Force tests/runs | Out-Null
+          $env:GUARD_TEST_NATIVE_REAL_BUNDLE = Join-Path $env:GITHUB_WORKSPACE 'native/process-identity'
+          $log = Join-Path $env:RUNNER_TEMP 'guard-release-original-child.log'
+          node --test --test-reporter=tap --test-name-pattern "Windows real original-handle capture" tests/native-process-identity-windows.test.mjs *> $log
+          $result = $LASTEXITCODE
+          $lines = @(Get-Content $log)
+          $lines | Select-Object -Last 15
+          if ($result -or $lines -notcontains '# pass 2') { throw 'Native original child identity did not verify both cases' }
+      - name: Real Windows AppContainer WFP acceptance
+        if: runner.os == 'Windows'
+        shell: pwsh
+        env:
+          GUARD_TEST_NATIVE_WFP: "1"
+          GUARD_TEST_WFP_DESCENDANT_STDIO: inherit
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $false
+          $log = Join-Path $env:RUNNER_TEMP 'guard-release-wfp.log'
+          node --test --test-concurrency=1 --test-reporter=tap tests/windows-network-policy-native.test.mjs tests/windows-network-events.test.mjs *> $log
+          $result = $LASTEXITCODE
+          $lines = @(Get-Content $log)
+          $lines | Select-Object -Last 15
+          if ($result -or $lines -notcontains '# pass 6' -or $lines -notcontains '# skipped 0') { throw 'Both real WFP cases and the event sample parser must pass' }
 
-  assets:
-    needs: [please, test]
-    if: always() && needs.test.result == 'success'
+  verify-package:
+    needs: regression
+    if: ${{ !inputs.publish }}
+    uses: ./.github/workflows/release-package.yml
+    with:
+      candidate: ${{ inputs.candidate }}
+      tag: ${{ inputs.tag }}
+      publish: false
+
+  publish-package:
+    needs: regression
+    if: ${{ inputs.publish }}
+    permissions:
+      contents: write
+    uses: ./.github/workflows/release-package.yml
+    with:
+      candidate: ${{ inputs.candidate }}
+      tag: ${{ inputs.tag }}
+      publish: true
+
+  update-release-branch:
+    needs: publish-package
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
     env:
-      TAG: ${{ inputs.tag || needs.please.outputs.tag }}
       GH_TOKEN: ${{ github.token }}
+      TAG: ${{ inputs.tag }}
+      ARCHIVE_SHA: ${{ needs.publish-package.outputs.archive-sha }}
+      SUMS_SHA: ${{ needs.publish-package.outputs.sums-sha }}
     steps:
       - uses: actions/checkout@v5
-        with:
-          ref: ${{ env.TAG }}
-      - uses: actions/setup-node@v5
-        with:
-          node-version: 24.22.1
-          cache: npm
-      - name: 校验标签与版本一致
+      - name: Advance release branch from the just-published, verified Linux package
+        shell: bash
         run: |
-          version=$(node -p "require('./package.json').version")
-          test "$TAG" = "v$version" || { echo "标签 $TAG 与 package.json 版本 $version 不一致"; exit 1; }
-      - run: npm ci --include=dev
-      # 下载并按固定摘要核验 Windows Node，生成全部安装包与校验和。
-      - run: npm run package
-      - name: 上传安装包
-        run: |
-          gh release upload "$TAG" --clobber \
-            release/*.zip release/*.tar.gz release/*.exe release/SHA256SUMS.txt
-          case "$TAG" in *-*) gh release edit "$TAG" --prerelease ;; esac
-      # release 分支只放编译好的发布文件，插件库可直接 git clone -b release 安装，之后 git pull 即可更新。
-      - name: 更新 release 分支
-        if: ${{ !contains(env.TAG, '-') }}
-        run: |
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          work="$RUNNER_TEMP/release-branch"
-          if git ls-remote --exit-code origin release >/dev/null; then
-            git clone --quiet --branch release "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" "$work"
-          else
-            git init --quiet -b release "$work"
-            git -C "$work" remote add origin "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
-          fi
-          find "$work" -mindepth 1 -maxdepth 1 ! -name .git -exec rm -rf {} +
-          tar -xzf "release/yunzai-guard-${TAG}-linux-x64.tar.gz" -C "$RUNNER_TEMP"
-          cp -a "$RUNNER_TEMP/yunzai-guard/." "$work/"
-          git -C "$work" config user.name "github-actions[bot]"
-          git -C "$work" config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          set -euo pipefail
+          [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          [[ "$ARCHIVE_SHA" =~ ^[a-f0-9]{64}$ && "$SUMS_SHA" =~ ^[a-f0-9]{64}$ ]]
+          require_latest() {
+            local latest
+            latest="$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq '.tag_name')"
+            if [[ "$latest" != "$TAG" ]]; then
+              echo "::error::This run no longer owns the latest release; not changing the release branch."
+              return 1
+            fi
+          }
+          require_latest
+          archive="yunzai-guard-$TAG-linux-x64.tar.gz"
+          payload="$(mktemp -d "$RUNNER_TEMP/guard-release-payload-XXXXXX")"
+          gh release download "$TAG" --repo "$GITHUB_REPOSITORY" \
+            --pattern "$archive" --pattern SHA256SUMS.txt --dir "$payload"
+          (
+            cd "$payload"
+            printf '%s  %s\n%s  %s\n' "$ARCHIVE_SHA" "$archive" "$SUMS_SHA" SHA256SUMS.txt | sha256sum -c
+            tar -xzf "$archive"
+          )
+          test "$(node -p "require(process.argv[1]).version" "$payload/yunzai-guard/package.json")" = "${TAG#v}"
+          git fetch --quiet origin refs/heads/release:refs/remotes/origin/release
+          work="$RUNNER_TEMP/guard-release-worktree"
+          git worktree add --detach "$work" refs/remotes/origin/release
+          current="$(node -p "require(process.argv[1]).version" "$work/package.json")"
+          [[ "$current" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          target="${TAG#v}"
+          [[ "$(printf '%s\n%s\n' "$current" "$target" | sort -V | tail -n 1)" == "$target" ]]
+          git -C "$work" rm -rq -- .
+          cp -a "$payload/yunzai-guard/." "$work/"
           git -C "$work" add -A
-          git -C "$work" commit --quiet -m "release: ${TAG}" || echo "release 分支没有变化"
-          git -C "$work" push --quiet origin release
+          if git -C "$work" diff --cached --quiet; then
+            echo "release 分支已经是 $TAG"
+            exit 0
+          fi
+          git -C "$work" -c user.name='github-actions[bot]' \
+            -c user.email='41898282+github-actions[bot]@users.noreply.github.com' \
+            commit -qm "release: $TAG"
+          require_latest
+          git -C "$work" push --quiet origin HEAD:refs/heads/release
+      - name: Report published release with a pending branch sync
+        if: failure()
+        shell: bash
+        run: |
+          echo "::error::Release is already published; the compiled release branch was not confirmed."
+          {
+            printf '%s\n\n' "## $TAG was published; release branch synchronization needs attention"
+            printf '%s\n' "Check the failed sync step. If this is still the latest release, rerun failed jobs only. The sync checks archive and checksum digests, will not publish again, and refuses to move the branch backwards."
+          } >> "$GITHUB_STEP_SUMMARY"

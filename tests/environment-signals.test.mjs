@@ -9,7 +9,13 @@ import { once } from "node:events"
 import { fileURLToPath } from "node:url"
 import { readAuditRecords } from "./audit-reader.mjs"
 
-const launcher = fileURLToPath(new URL("../dist/launcher.js", import.meta.url))
+const packagedRoot = process.env.GUARD_TEST_SIGNALS_PACKAGE_ROOT
+const launcher = packagedRoot
+  ? path.join(fs.realpathSync.native(packagedRoot), "dist", "launcher.js")
+  : fileURLToPath(new URL("../dist/launcher.js", import.meta.url))
+const startupWaitBudgetMs = packagedRoot ? 35000 : 15000
+const coreStartupTimeoutMs = packagedRoot ? 30000 : 10000
+const coreShutdownTimeoutMs = packagedRoot ? 5000 : 1200
 const environmentOptions = { skip: !["win32", "linux"].includes(process.platform) }
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms))
 function removeOwnTemp(root) {
@@ -40,7 +46,11 @@ async function fixture({
   fs.writeFileSync(path.join(root, "package.json"), '{"type":"module"}')
   fs.writeFileSync(
     path.join(state, "settings.json"),
-    JSON.stringify({ shutdownTimeout: 1200, startupTimeout: 10000 }),
+    JSON.stringify({
+      shutdownTimeout: coreShutdownTimeoutMs,
+      startupTimeout: coreStartupTimeoutMs,
+      ...(packagedRoot ? { update: { check: false } } : {}),
+    }),
   )
   fs.writeFileSync(
     path.join(root, "app.js"),
@@ -56,7 +66,7 @@ bot.exitEvent = async () => {
 }
 bot.redisExit = async () => {}
 globalThis.Bot = bot
-const online=()=>{fs.writeFileSync("online.json", JSON.stringify({pid:process.pid,time:Date.now()}));bot.emit("online")}
+const online=()=>{fs.writeFileSync("online.json", JSON.stringify({pid:process.pid,time:Date.now(),arch:process.arch,exe:process.execPath}));bot.emit("online")}
 if(${holdOnline}){
   const gate=setInterval(()=>{if(fs.existsSync("allow-online")){clearInterval(gate);online()}},25)
 }else setTimeout(online,${onlineDelay})
@@ -123,13 +133,17 @@ setInterval(() => {${writeStdout ? 'process.stdout.write("guard-output-probe\\n"
   }
   async function wait(predicate, message) {
     try {
-      return await until(async () => {
-        const value = await predicate()
-        if (value) return value
-        if (child.exitCode !== null || child.signalCode !== null)
-          throw new Error(`${message}: host exited before the condition`)
-        return false
-      }, message)
+      return await until(
+        async () => {
+          const value = await predicate()
+          if (value) return value
+          if (child.exitCode !== null || child.signalCode !== null)
+            throw new Error(`${message}: host exited before the condition`)
+          return false
+        },
+        message,
+        startupWaitBudgetMs,
+      )
     } catch (error) {
       startupFailure = `${error.message}\n${JSON.stringify(diagnostics())}`
       throw new Error(startupFailure, { cause: error })
@@ -197,9 +211,9 @@ setInterval(() => {${writeStdout ? 'process.stdout.write("guard-output-probe\\n"
         actualExitConfirmed,
         cleanupError,
         holdOnline,
-        startupWaitBudgetMs: 15000,
-        coreStartupTimeoutMs: 10000,
-        coreShutdownTimeoutMs: 1200,
+        startupWaitBudgetMs,
+        coreStartupTimeoutMs,
+        coreShutdownTimeoutMs,
         gracefulCleanupBudgetMs: 10000,
         forcedExitConfirmationBudgetMs: 1000,
         forcedCleanupIsFailure: true,
@@ -225,7 +239,33 @@ test(
       )
       const online = JSON.parse(fs.readFileSync(path.join(probe.root, "online.json"), "utf8"))
       assert.ok(probe.messages.find(value => value.message === "ready").time >= online.time)
-      assert.equal((await probe.request("status")).phase, "online")
+      const first = await probe.request("status")
+      assert.equal(first.phase, "online")
+      let livePid = online.pid
+      if (packagedRoot) {
+        const assertPackagedWorker = worker => {
+          assert.equal(worker.arch, process.arch)
+          assert.equal(fs.realpathSync.native(worker.exe), fs.realpathSync.native(process.execPath))
+        }
+        assertPackagedWorker(online)
+        assert.equal(first.workerPid, online.pid)
+        assert.notEqual(first.hostPid, first.workerPid)
+        assert.equal(first.update.enabled, false, "offline acceptance must not check live releases")
+        await probe.request("restart")
+        const restarted = await probe.wait(async () => {
+          const status = await probe.request("status")
+          return status.phase === "online" && status.generation > first.generation && status
+        }, "Fresh packaged generation did not reach online after restart")
+        const current = JSON.parse(fs.readFileSync(path.join(probe.root, "online.json"), "utf8"))
+        const firstCleanup = JSON.parse(
+          fs.readFileSync(path.join(probe.root, "cleanup.json"), "utf8"),
+        )
+        assert.equal(firstCleanup.pid, online.pid)
+        assert.notEqual(restarted.workerPid, online.pid)
+        assert.equal(restarted.workerPid, current.pid)
+        assertPackagedWorker(current)
+        livePid = current.pid
+      }
       probe.child.send("shutdown")
       const [code] = await probe.exited
       assert.equal(code, 0, probe.stderr())
@@ -233,6 +273,10 @@ test(
         fs.existsSync(path.join(probe.root, "cleanup.json")),
         "graceful application cleanup ran",
       )
+      if (packagedRoot) {
+        const cleanup = JSON.parse(fs.readFileSync(path.join(probe.root, "cleanup.json"), "utf8"))
+        assert.equal(cleanup.pid, livePid, "the last packaged worker cleaned up")
+      }
       assert.equal(probe.control(), false, "control file removed after stopping")
     } finally {
       await probe.close()

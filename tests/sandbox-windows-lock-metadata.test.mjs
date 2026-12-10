@@ -7,6 +7,143 @@ import test from "node:test"
 import { compileWindowsSandbox } from "../dist/sandbox/windows.js"
 
 const repository = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..")
+
+test(
+  "denied-directory protection keeps inherited generic access masks without adding rights",
+  { skip: process.platform !== "win32", timeout: 30000 },
+  () => {
+    const helper = Buffer.from(compileWindowsSandbox()).toString("base64")
+    const script = `
+$ErrorActionPreference='Stop'
+$helper=[Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('${helper}'))
+$type=[Reflection.Assembly]::LoadFrom($helper).GetType('GuardSandbox')
+$method=$type.GetMethod('ProtectedDeniedBaseline',[Reflection.BindingFlags]'NonPublic,Static')
+$before=New-Object Security.AccessControl.DirectorySecurity
+$access=[Security.AccessControl.AccessControlSections]::Access
+$before.SetSecurityDescriptorSddlForm('D:AI(A;OICI;FA;;;SY)(A;OICIIOID;GA;;;CO)',$access)
+function Describe($acl) {
+  $rules=@($acl.GetAccessRules($true,$true,[Security.Principal.SecurityIdentifier])|ForEach-Object{
+    @{sid=$_.IdentityReference.Value;mask=[int]$_.FileSystemRights;inheritance=[int]$_.InheritanceFlags;propagation=[int]$_.PropagationFlags;type=[int]$_.AccessControlType;inherited=$_.IsInherited}
+  })
+  @{protected=$acl.AreAccessRulesProtected;rules=$rules}
+}
+$after=$method.Invoke($null,@($before.PSObject.BaseObject))
+$withAppGrant=New-Object Security.AccessControl.DirectorySecurity
+$withAppGrant.SetSecurityDescriptorSddlForm('D:AI(A;OICI;FA;;;SY)(A;;FR;;;AC)',$access)
+$rejection=$null
+try { $method.Invoke($null,@($withAppGrant.PSObject.BaseObject)) | Out-Null }
+catch { $rejection=$_.Exception.InnerException.Message }
+@{original=(Describe $before);promoted=(Describe $after);rejection=$rejection}|ConvertTo-Json -Depth 5 -Compress
+`
+    const facts = JSON.parse(
+      execFileSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", script], {
+        encoding: "utf8",
+        windowsHide: true,
+        timeout: 10000,
+      }),
+    )
+    const generic = facts.original.rules.find(rule => rule.sid === "S-1-3-0")
+    assert.equal(facts.original.protected, false)
+    assert.deepEqual(generic, {
+      sid: "S-1-3-0",
+      mask: 0x10000000,
+      inheritance: 3,
+      propagation: 2,
+      type: 0,
+      inherited: true,
+    })
+    assert.equal(facts.promoted.protected, true)
+    // This fixture contains only allow ACEs; canonicalizing their order
+    // cannot grant different access. Compare all other fields byte-exactly.
+    const bySid = (left, right) => left.sid.localeCompare(right.sid)
+    assert.deepEqual(
+      facts.promoted.rules.sort(bySid),
+      facts.original.rules.map(rule => ({ ...rule, inherited: false })).sort(bySid),
+    )
+    assert.match(facts.rejection, /untracked AppContainer read grant/)
+  },
+)
+
+test(
+  "denied-directory restoration preserves coalesced original explicit ACEs and refuses conflicts",
+  { skip: process.platform !== "win32", timeout: 30000 },
+  () => {
+    const helper = Buffer.from(compileWindowsSandbox()).toString("base64")
+    const script = `
+$ErrorActionPreference='Stop'
+$helper=[Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('${helper}'))
+$type=[Reflection.Assembly]::LoadFrom($helper).GetType('GuardSandbox')
+$flags=[Reflection.BindingFlags]'NonPublic,Static'
+$protect=$type.GetMethod('ProtectedDeniedBaseline',$flags)
+$restore=$type.GetMethod('RestoreDeniedInheritance',$flags)
+$verify=$type.GetMethod('CheckDeniedRestored',$flags)
+$access=[Security.AccessControl.AccessControlSections]::Access
+function NewAcl($sddl) {
+  $a=New-Object Security.AccessControl.DirectorySecurity
+  $a.SetSecurityDescriptorSddlForm($sddl,$access)
+  $a
+}
+function ReadRule($acl,$sid) {
+  $acl.GetAccessRules($true,$false,[Security.Principal.SecurityIdentifier]) | Where-Object {$_.IdentityReference.Value -eq $sid}
+}
+function AddReadAttributes($acl,$sidText) {
+  $sid=New-Object Security.Principal.SecurityIdentifier $sidText
+  $rule=New-Object Security.AccessControl.FileSystemAccessRule($sid,[Security.AccessControl.FileSystemRights]::ReadAttributes,[Security.AccessControl.AccessControlType]::Allow)
+  $acl.AddAccessRule($rule)
+}
+function Rejection([scriptblock]$action) {
+  try { & $action | Out-Null; return $null }
+  catch { return $_.Exception.InnerException.Message }
+}
+$before=NewAcl 'D:(A;;FA;;;BA)(A;OICIID;FA;;;BA)(A;OICIID;FA;;;SY)(A;OICIIOID;GA;;;CO)'
+$initial=$protect.Invoke($null,@($before.PSObject.BaseObject))
+$ledger=[Activator]::CreateInstance($type.GetNestedType('DeniedDirectoryLedger'))
+$ledger.originalDacl=$before.GetSecurityDescriptorSddlForm($access)
+$ledger.protectedDacl=$initial.GetSecurityDescriptorSddlForm($access)
+$unrelatedSid='S-1-5-32-555'
+AddReadAttributes $initial $unrelatedSid
+$unrelatedMask=[int](ReadRule $initial $unrelatedSid).FileSystemRights
+$intended=$restore.Invoke($null,@($initial.PSObject.BaseObject,$ledger.PSObject.BaseObject))
+$ledger.restoreDacl=$intended.GetSecurityDescriptorSddlForm($access)
+$verify.Invoke($null,@($intended.PSObject.BaseObject,$ledger.PSObject.BaseObject)) | Out-Null
+$conflict=NewAcl $ledger.protectedDacl
+AddReadAttributes $conflict 'S-1-5-32-544'
+$conflictError=Rejection { $restore.Invoke($null,@($conflict.PSObject.BaseObject,$ledger.PSObject.BaseObject)) }
+$legacy=NewAcl 'D:'
+$ledger.restoreDacl='D:'
+$replayError=Rejection { $verify.Invoke($null,@($legacy.PSObject.BaseObject,$ledger.PSObject.BaseObject)) }
+@{protected=$ledger.protectedDacl;intended=$intended.GetSecurityDescriptorSddlForm($access);originalStillProtected=$intended.AreAccessRulesProtected;otherBefore=$unrelatedMask;otherAfter=[int](ReadRule $intended $unrelatedSid).FileSystemRights;conflict=$conflictError;replay=$replayError}|ConvertTo-Json -Compress
+`
+    const facts = JSON.parse(
+      execFileSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", script], {
+        encoding: "utf8",
+        windowsHide: true,
+        timeout: 10000,
+      }),
+    )
+    assert.match(facts.protected, /\(A;OICI;FA;;;BA\)/)
+    assert.doesNotMatch(
+      facts.protected,
+      /\(A;;FA;;;BA\)/,
+      "Exercise actual Windows ACE coalescence",
+    )
+    assert.match(
+      facts.intended,
+      /\(A;;FA;;;BA\)/,
+      "Restore the original non-inheritable explicit ACE",
+    )
+    assert.equal(facts.originalStillProtected, false)
+    assert.ok(facts.otherBefore > 0)
+    assert.equal(
+      facts.otherAfter,
+      facts.otherBefore,
+      "Preserve unrelated ACL writes during isolation",
+    )
+    assert.match(facts.conflict, /original explicit ACL conflicts with an external change/)
+    assert.match(facts.replay, /restoration intent omits an original explicit ACL entry/)
+  },
+)
+
 test(
   "private ACL lock files reject aliases and altered metadata before modifying an external target",
   { skip: process.platform !== "win32", timeout: 30000 },
@@ -66,6 +203,19 @@ $again=$method.Invoke($null,@([string]$ordinary));$again.Dispose()
     assert.match(hardlinkResult.error, /one hard link/)
     const loose = path.join(root, "non-private.lock")
     fs.writeFileSync(loose, "unchanged")
+    // Elevated runners can default the owner to Administrators. Pin this
+    // fixture to the current user and deliberately leave a second principal.
+    const loosePath = Buffer.from(loose).toString("base64")
+    execFileSync(
+      "powershell.exe",
+      [
+        "-NoProfile",
+        "-NonInteractive",
+        "-Command",
+        `$ErrorActionPreference='Stop';$p=[Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('${loosePath}'));$owner=[Security.Principal.WindowsIdentity]::GetCurrent().User;$acl=[IO.File]::GetAccessControl($p);$acl.SetOwner($owner);$sid=New-Object Security.Principal.SecurityIdentifier 'S-1-5-32-545';$rule=New-Object Security.AccessControl.FileSystemAccessRule($sid,[Security.AccessControl.FileSystemRights]::Read,[Security.AccessControl.AccessControlType]::Allow);$acl.AddAccessRule($rule);[IO.File]::SetAccessControl($p,$acl)`,
+      ],
+      { encoding: "utf8", windowsHide: true, timeout: 10000 },
+    )
     const looseResult = inspect(loose)
     assert.equal(looseResult.accepted, false)
     assert.match(looseResult.error, /owner-private/)

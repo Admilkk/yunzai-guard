@@ -21,7 +21,7 @@ const moduleSources = fs
   .readdirSync(path.join(root, "src/native-process"))
   .filter(name => name.endsWith(".ts"))
   .map(name => `native-process/${name}`)
-  .concat("shared/hash.ts")
+  .concat("shared/hash.ts", "shared/windows-node-profile.ts")
 for (const relative of moduleSources) {
   const destination = path.join(stage, relative.replace(/\.ts$/, ".js"))
   fs.mkdirSync(path.dirname(destination), { recursive: true })
@@ -142,12 +142,16 @@ test("native birth fields remain exact decimal strings and reject legacy CIM tic
   ])
     assert.throws(() => api.parseNativeIdentity(invalid))
 })
-test("missing native bundle refuses; no implicit compiler or PID action fallback", async () => {
+test("missing or unsupported native bundle refuses before any compiler or PID action", async () => {
+  const supported = ["win32", "linux"].includes(process.platform) && process.arch === "x64"
   await assert.rejects(
     api
       .createNativeIdentityAdapter({ bundleRoot: path.join(stage, "missing") })
       .openInspectorParent({ remainingBudgetMs: 200000 }),
-    error => error.code === "NATIVE_PRIMITIVE_UNAVAILABLE",
+    {
+      code: supported ? "NATIVE_PRIMITIVE_UNAVAILABLE" : "UNSUPPORTED_PLATFORM_OR_ARCH",
+      result: "refused-before-action",
+    },
   )
 })
 for (const mode of [

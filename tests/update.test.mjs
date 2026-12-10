@@ -88,7 +88,10 @@ test("asset names and checksum lines follow the packaging script", () => {
   assert.equal(assetName("1.2.3", "linux", "x64"), "yunzai-guard-v1.2.3-linux-x64.tar.gz")
   assert.equal(assetName("1.2.3", "darwin", "arm64"), "yunzai-guard-v1.2.3-macos.tar.gz")
   assert.equal(assetName("1.2.3", "freebsd", "x64"), undefined)
-  assert.equal(assetName("1.2.3", "linux", "arm64"), undefined)
+  assert.equal(assetName("1.2.3", "linux", "arm64"), "yunzai-guard-v1.2.3-linux-arm64.tar.gz")
+  assert.equal(assetName("1.2.3", "linux", "arm"), undefined)
+  assert.equal(assetName("1.2.3", "win32", "arm64"), "yunzai-guard-v1.2.3-win-arm64.zip")
+  assert.equal(assetName("1.2.3", "win32", "arm"), undefined)
   const hash = "a".repeat(64)
   const text = `${hash}  yunzai-guard-v1.2.3-linux-x64.tar.gz\r\n${"b".repeat(64)}  other\n`
   assert.equal(checksumFor(text, "yunzai-guard-v1.2.3-linux-x64.tar.gz"), hash)

@@ -4,6 +4,7 @@ import net from "node:net"
 import { execFile } from "node:child_process"
 import { promisify } from "node:util"
 import { M } from "../shared/messages.js"
+import { readWindowsTcpTable } from "./windows-tcp.js"
 
 const execute = promisify(execFile)
 const timeoutMs = 1500
@@ -129,17 +130,9 @@ export function onlyNonListeningConnections(value: unknown): boolean {
 
 /** 判断端口上是否存在非监听状态的连接。 */
 async function nonListeningConnections(port: number): Promise<boolean> {
-  const executable = path.join(
-    process.env.SystemRoot || "C:\\Windows",
-    "System32/WindowsPowerShell/v1.0/powershell.exe",
+  return onlyNonListeningConnections(
+    (await readWindowsTcpTable()).filter(row => row.localPort === port),
   )
-  const command = `$ErrorActionPreference='Stop'; @(Get-NetTCPConnection -ErrorAction Stop | Where-Object {$_.LocalPort -eq ${port}} | ForEach-Object {@{state=$_.State.ToString();owner=[int]$_.OwningProcess;remote=[string]$_.RemoteAddress;remotePort=[int]$_.RemotePort}}) | ConvertTo-Json -Compress`
-  const { stdout } = await execute(
-    executable,
-    ["-NoProfile", "-NonInteractive", "-Command", command],
-    { encoding: "utf8", windowsHide: true, timeout: 8000, maxBuffer: 65536 },
-  )
-  return onlyNonListeningConnections(stdout.trim() ? JSON.parse(stdout) : [])
 }
 
 /** 判断进程是否仍存活。 */
@@ -337,11 +330,13 @@ export async function acquireProjectLock(
         if ((error as NodeJS.ErrnoException).code !== "EACCES") throw error
         // 自定义控制端口若等于被排除的旧端口，则无法使用。
         if (options.legacyServer) throw error
-        if (await (dependencies.portListening ?? portListening)(legacyPort)) throw error
+        const isListening = dependencies.portListening ?? portListening
+        if (await isListening(legacyPort)) throw error
         legacyPortExcluded = await (dependencies.portExcluded ?? portExcluded)(legacyPort)
         if (legacyPortExcluded) legacyBridgeReason = "excluded-port"
         else if (
-          await (dependencies.nonListeningConnections ?? nonListeningConnections)(legacyPort)
+          (await (dependencies.nonListeningConnections ?? nonListeningConnections)(legacyPort)) &&
+          !(await isListening(legacyPort))
         )
           legacyBridgeReason = "non-listening-connections"
         else throw error

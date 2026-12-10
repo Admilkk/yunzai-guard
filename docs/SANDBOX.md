@@ -23,6 +23,8 @@ sandbox:
 
 Linux 默认优先使用系统 bubblewrap，缺失时自动校验并使用随插件提供的静态副本；也可通过 `sandbox.bwrapPath` 指定绝对可执行路径。显式路径无效或不具备所需系统能力时明确失败，不自动退回 `managed`。`dist/cli.js doctor` 可提前准备当前配置需要的组件。
 
+Linux 的随包 bubblewrap 提供 x64 与 ARM64 两种独立 ELF；选择以运行中的 Node 的 `process.arch` 为准，逐架构核验清单、SHA-256、大小与 ELF machine。缺失或错架构时明确失败，不回退到另一种架构或 `managed`。系统 bubblewrap 仍优先且必须通过权限和 namespace 探测。ARM64 的支持范围见 [ARM64 文档](ARM64.md)。
+
 ## 平台行为
 
 | 平台    | 文件与网络边界                                                                          | 回收方式                                            |

@@ -2,6 +2,7 @@ import assert from "node:assert/strict"
 import fs from "node:fs"
 import path from "node:path"
 import { test } from "node:test"
+import { assertRestoredDacl } from "./helpers/windows-dacl.mjs"
 import { execFileSync } from "node:child_process"
 import { fileURLToPath } from "node:url"
 import { compileWindowsSandbox, spawnWindowsSandbox } from "../dist/sandbox/windows.js"
@@ -96,13 +97,19 @@ test(
     socket.on('connect',()=>socket.write(JSON.stringify({type:'runtime-hello',role,pid:process.pid})+'\\n'));
     socket.once('data',()=>{socket.write(JSON.stringify({type:'runtime-ack',role,pid:process.pid})+'\\n');if(parentPort){socket.end();parentPort.postMessage('done')}else setInterval(()=>{},1000)});
   `
+    const runtimeProgram = path.join(directory, "runtime-probe.cjs")
+    fs.writeFileSync(runtimeProgram, runtimeCode)
     fs.writeFileSync(
       program,
       `
     const net=require('node:net'),{spawn}=require('node:child_process'),{Worker}=require('node:worker_threads');
+    const external=${JSON.stringify(runtimeProgram)};
     const socket=net.connect(process.env.YUNZAI_GUARD_PIPE);
     socket.on('connect',()=>socket.write(JSON.stringify({type:'preload-hello',pid:process.pid})+'\\n'));
-    socket.once('data',()=>{new Worker(${JSON.stringify(runtimeCode)},{eval:true});const child=spawn(process.execPath,['-e',${JSON.stringify(runtimeCode)}],{stdio:'ignore',detached:true,windowsHide:true});socket.write(JSON.stringify({type:'spawned',pid:child.pid})+'\\n')});
+    socket.once('data',()=>{new Worker(${JSON.stringify(runtimeCode)},{eval:true});let child;
+      const launchError=error=>socket.write(JSON.stringify({type:'fixture-launch-error',code:error.code,message:error.message})+'\\n');
+      try{child=spawn(process.execPath,['--preserve-symlinks','--preserve-symlinks-main',external],{stdio:'inherit',detached:true,windowsHide:true})}catch(error){launchError(error);return}
+      child.once('error',launchError);socket.write(JSON.stringify({type:'spawned',pid:child.pid})+'\\n')});
     setInterval(()=>{},1000);
   `,
     )
@@ -138,6 +145,8 @@ test(
       child.on("message", message => {
         if (message.type === "preload-hello") child.send({ type: "ack" })
         if (message.type === "spawned") externalPid = message.pid
+        if (message.type === "fixture-launch-error")
+          errors.push(`${message.code}: ${message.message}`)
       })
       child.on("runtime-message", peer => {
         runtime.push(peer)
@@ -147,7 +156,16 @@ test(
       try {
         await wait(
           () =>
-            runtime.filter(peer => peer.message.type === "runtime-ack").length === 2 && externalPid,
+            errors.length > 0 ||
+            child.exitCode !== null ||
+            (runtime.filter(peer => peer.message.type === "runtime-ack").length === 2 &&
+              externalPid),
+        )
+        assert.deepEqual(errors, [])
+        assert.equal(
+          child.exitCode,
+          null,
+          "AppContainer must stay alive while the descendant connects",
         )
         await wait(() =>
           closed.some(
@@ -173,7 +191,7 @@ test(
           fs.existsSync(path.join(directory, "data/yunzai-guard/windows-sandbox-active.json")),
           false,
         )
-        assert.equal(dacl(directory), original, "original project DACL restored")
+        assertRestoredDacl(dacl(directory), original, "original project DACL restored")
         assert.equal(
           fs.existsSync(path.join(process.env.LOCALAPPDATA, "Packages", profile)),
           false,

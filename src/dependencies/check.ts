@@ -15,9 +15,10 @@ export async function prepareDependencies(settings: GuardSettings) {
   const node = await prepareNode(repository)
   const result: Record<string, unknown> = {
     platform: process.platform,
+    architecture: process.arch,
     node,
     privateOfficialNode: node !== process.execPath,
-    currentNodeQualified: process.platform !== "win32" || nodeReady(process.execPath),
+    currentNodeQualified: process.platform !== "win32" || nodeReady(process.execPath, process.arch),
   }
   if (process.platform === "win32") {
     const powershell = path.join(

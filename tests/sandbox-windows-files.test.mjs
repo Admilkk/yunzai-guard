@@ -5,6 +5,7 @@ import { fileURLToPath } from "node:url"
 import { execFileSync } from "node:child_process"
 import { performance } from "node:perf_hooks"
 import test from "node:test"
+import { assertRestoredDacl } from "./helpers/windows-dacl.mjs"
 import { spawnWindowsSandbox } from "../dist/sandbox/windows.js"
 
 const repository = path.dirname(path.dirname(fileURLToPath(import.meta.url)))
@@ -142,10 +143,12 @@ test(
         assert.match(security(target, true), /;;;BU\)/)
         assert.equal(security(target, true).includes(journal.sid), false)
         externalReadRule(target, false)
-        assert.deepEqual(
-          [security(root), security(path.join(root, "config")), security(target, true)],
-          before,
-        )
+        const restored = [
+          security(root),
+          security(path.join(root, "config")),
+          security(target, true),
+        ]
+        for (const [index, dacl] of restored.entries()) assertRestoredDacl(dacl, before[index])
         assert.equal(
           fs.readFileSync(target, "utf8"),
           "plugin-updated-appended",

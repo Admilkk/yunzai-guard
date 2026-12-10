@@ -20,7 +20,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest]
+        os: [ubuntu-latest, ubuntu-24.04-arm, windows-latest]
     steps:
       - uses: actions/checkout@v5
       - uses: actions/setup-node@v5
@@ -33,13 +33,37 @@ jobs:
           "TEMP=$env:RUNNER_TEMP" >> $env:GITHUB_ENV
           "TMP=$env:RUNNER_TEMP" >> $env:GITHUB_ENV
       # prepare 脚本会完成 runtime 与面板构建，并核验随包原生组件的摘要。
-      - run: npm ci --include=dev
+      - id: build
+        run: npm ci --include=dev
       - run: npm run check
       - run: npm run lint
       - run: npm run format:check
       - run: npm run test:unit
+      - name: Linux ARM64 full platform regression
+        if: always() && steps.build.outcome == 'success' && runner.os == 'Linux' && runner.arch == 'ARM64'
+        shell: bash
+        run: |
+          mkdir -p .cache/arm64-acceptance
+          node scripts/test.mjs platform | tee .cache/arm64-acceptance/platform.log
+      - name: Linux ARM64 native sandbox
+        if: always() && steps.build.outcome == 'success' && runner.os == 'Linux' && runner.arch == 'ARM64'
+        shell: bash
+        run: |
+          test "$(node -p process.arch)" = arm64
+          node scripts/build-bubblewrap.mjs --arch arm64
+          chmod +x native/bubblewrap/bin/linux-arm64/bwrap
+          native/bubblewrap/bin/linux-arm64/bwrap --version
+          sudo install -D -m 755 native/bubblewrap/bin/linux-arm64/bwrap /usr/local/lib/yunzai-guard-ci/bwrap
+          sudo env PATH="$PATH" GUARD_TEST_LINUX_SANDBOX=1 GUARD_TEST_BWRAP_PATH=/usr/local/lib/yunzai-guard-ci/bwrap "$(command -v node)" --test --test-concurrency=1 tests/sandbox-linux.test.mjs
+      - name: Linux ARM64 scoped egress
+        if: always() && steps.build.outcome == 'success' && runner.os == 'Linux' && runner.arch == 'ARM64'
+        shell: bash
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y nftables iproute2 gcc
+          GUARD_TEST_BWRAP_PATH=/usr/local/lib/yunzai-guard-ci/bwrap bash scripts/test-linux-network-scope.sh
       - name: Linux plugin compatibility
-        if: runner.os == 'Linux'
+        if: runner.os == 'Linux' && runner.arch == 'X64'
         shell: bash
         env:
           GUARD_TEST_LINUX_PLUGIN_COMPAT: "1"

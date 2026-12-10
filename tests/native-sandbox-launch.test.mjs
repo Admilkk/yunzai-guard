@@ -5,6 +5,7 @@ import { fileURLToPath, pathToFileURL } from "node:url"
 import { execFileSync } from "node:child_process"
 import { performance } from "node:perf_hooks"
 import test from "node:test"
+import { assertRestoredDacl } from "./helpers/windows-dacl.mjs"
 
 const repository = path.dirname(path.dirname(fileURLToPath(import.meta.url)))
 function dacl(directory) {
@@ -157,7 +158,7 @@ test(
       assert.equal(dacl(root).includes(sids[1]), false)
       externalReadRule(root, false)
       for (const [index, directory] of watchedPaths.entries())
-        assert.equal(
+        assertRestoredDacl(
           dacl(directory),
           baseline[index],
           `All session ACEs must be removed from ${directory}`,

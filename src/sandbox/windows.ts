@@ -319,10 +319,41 @@ export function compileWindowsSandbox(): string {
 
 /** 仅重放当前 broker 会话创建的所有者私有日志，不清理其他会话。 */
 export async function cleanupWindowsSandbox(helper: string, session: string): Promise<void> {
-  privateSession(session)
-  const journal = path.join(session, "journal.json")
+  const directory = privateSession(session)
+  const identity = () => {
+    try {
+      const item = entryStat(directory, { bigint: true })
+      if ((item.mode & 0o170000n) !== 0o040000n || item.ino === 0n)
+        throw new Error(M.sandbox.sessionChanged)
+      return { dev: item.dev, ino: item.ino }
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined
+      throw error
+    }
+  }
+  const original = identity()
+  const sameDirectory = () => {
+    privateSession(directory)
+    const current = identity()
+    if (!current && !original) return false
+    if (!original || !current || current.dev !== original.dev || current.ino !== original.ino)
+      throw new Error(M.sandbox.sessionChanged)
+    return true
+  }
+  const journal = path.join(directory, "journal.json")
+  const journalPresent = () => {
+    try {
+      entryStat(journal)
+      return true
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") return false
+      throw error
+    }
+  }
   let error = ""
-  for (let attempt = 0; attempt < 10 && exists(journal); attempt++) {
+  for (let attempt = 0; attempt < 10; attempt++) {
+    if (!sameDirectory()) return
+    if (!journalPresent()) break
     const result = spawnSync(helper, ["--cleanup", journal], {
       windowsHide: true,
       encoding: "utf8",
@@ -332,8 +363,19 @@ export async function cleanupWindowsSandbox(helper: string, session: string): Pr
     error = `${result.stdout}${result.stderr}`
     await new Promise(resolve => setTimeout(resolve, 100))
   }
-  if (exists(journal)) throw new Error(M.sandbox.cleanupJournal(journal, error))
-  fs.rmSync(session, { recursive: true, force: true })
+  // Even after the broker exits, Windows may briefly retain a handle on the private tree.
+  // Revalidate the original directory and proven absence of a recovery journal every time.
+  for (let retry = 0; ; retry++) {
+    if (!sameDirectory()) return
+    if (journalPresent()) throw new Error(M.sandbox.cleanupJournal(journal, error))
+    try {
+      fs.rmSync(directory, { recursive: true, force: true })
+      return
+    } catch (failure) {
+      if ((failure as NodeJS.ErrnoException).code !== "EPERM" || retry >= 5) throw failure
+    }
+    await new Promise(resolve => setTimeout(resolve, 100 * (retry + 1)))
+  }
 }
 
 /** ChildProcess 指原生 broker；sandboxPid 是 broker 核验的实际 Yunzai PID。 */

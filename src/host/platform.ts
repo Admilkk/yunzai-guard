@@ -56,7 +56,7 @@ export function capabilities(
           : "Processes that escape the worker process group are outside this cleanup boundary; after a reaped group leader, nonempty groups are not signalled because ownership cannot be proven",
       ...(!osSandbox && platform === "win32"
         ? [
-            "Managed Windows descendant identity requires the qualified official x64 Node 24.22.1 image; other Host profiles are refused before worker spawn",
+            "Managed Windows descendant identity requires an architecture-matched qualified official Node 24.22.1 image; other Host profiles are refused before worker spawn",
           ]
         : []),
     ],

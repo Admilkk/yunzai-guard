@@ -7,6 +7,7 @@ import { spawn } from "node:child_process"
 import { randomUUID } from "node:crypto"
 import test from "node:test"
 import { buildLinuxSandbox, linuxSeccompFilter } from "../dist/sandbox/linux.js"
+import { M } from "../dist/shared/messages.js"
 
 const kernelTests = process.platform === "linux" && process.env.GUARD_TEST_LINUX_SANDBOX === "1"
 const kernelSkip = kernelTests ? false : "requires Linux, bubblewrap and GUARD_TEST_LINUX_SANDBOX=1"
@@ -123,6 +124,9 @@ async function fixture(network) {
         sandbox: {
           network,
           writablePaths: ["data", "temp", "logs", "config/config"],
+          ...(process.env.GUARD_TEST_BWRAP_PATH
+            ? { bwrapPath: process.env.GUARD_TEST_BWRAP_PATH }
+            : {}),
           ...grants,
         },
       },
@@ -182,6 +186,7 @@ test(
   },
   () => {
     const base = fs.mkdtempSync(path.join(os.tmpdir(), "guard-no-bwrap-"))
+    const missingBwrap = path.join(base, "not-installed")
     try {
       assert.throws(
         () =>
@@ -191,12 +196,15 @@ test(
               sandbox: {
                 network: "none",
                 writablePaths: [],
-                bwrapPath: path.join(base, "not-installed"),
+                bwrapPath: missingBwrap,
               },
             },
             { executable: process.execPath, args: [], env: {}, runtimeManifest: "not-used" },
           ),
-        /requires bubblewrap/,
+        error =>
+          error instanceof Error &&
+          error.message.startsWith(M.dependencies.bwrapConfigured("ENOENT")) &&
+          error.message.includes(missingBwrap),
       )
       assert.equal(fs.existsSync(path.join(base, "data")), false)
     } finally {
@@ -255,13 +263,15 @@ test(
       )
       fs.mkdirSync(path.join(directory, "default_config"), { recursive: true })
       fs.writeFileSync(path.join(directory, "default_config/future.yaml"), "core-default")
-      for (const file of [
-        "app.js",
-        "lib/core.js",
-        "config/bot.yaml",
-        "config/config/redis.yaml",
-        "config/future.yaml",
-        "data/yunzai-guard/control.json",
+      const location = "sandbox.writableFiles"
+      const errors = M.nativeSandbox
+      for (const [file, message] of [
+        ["app.js", errors.pathScope(location, 0)],
+        ["lib/core.js", errors.pathScope(location, 0)],
+        ["config/bot.yaml", errors.pathProtected(location, 0)],
+        ["config/config/redis.yaml", errors.pathProtected(location, 0)],
+        ["config/future.yaml", errors.pathProtected(location, 0)],
+        ["data/yunzai-guard/control.json", errors.pathGuard(location, 0)],
       ])
         assert.throws(
           () =>
@@ -269,7 +279,7 @@ test(
               writablePaths: [],
               writableFiles: [file],
             }),
-          /explicit|protected|Guard/,
+          { name: "TypeError", message },
         )
     } finally {
       await probe.cleanup()

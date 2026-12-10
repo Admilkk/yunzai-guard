@@ -2,6 +2,7 @@ import { execFile, spawnSync } from "node:child_process"
 import { randomBytes } from "node:crypto"
 import fs from "node:fs"
 import { isIP } from "node:net"
+import os from "node:os"
 import path from "node:path"
 import { promisify } from "node:util"
 import { parseEgressPolicy } from "../config/egress-policy.js"
@@ -63,16 +64,28 @@ function nftPath(): string {
   throw new Error("Linux network policy requires nftables")
 }
 
-function runNft(executable: string, args: string[], input?: string): string {
+function runNft(executable: string, args: string[]): string {
   const result = spawnSync(executable, args, {
     ...nftOptions,
-    input,
     timeout: 5000,
   })
   if (result.error) throw result.error
   if (result.status !== 0)
     throw new Error(`nftables failed (${result.status ?? result.signal}): ${result.stderr.trim()}`)
   return result.stdout
+}
+
+/** Apply a single batch; some nft releases reject a pipe as the -f input. */
+function applyNftBatch(executable: string, input: string): void {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), "yunzai-guard-nft-"))
+  const batch = path.join(directory, "policy.nft")
+  try {
+    fs.writeFileSync(batch, input, { flag: "wx", mode: 0o600 })
+    runNft(executable, ["-f", batch])
+  } finally {
+    fs.rmSync(batch, { force: true })
+    fs.rmdirSync(directory)
+  }
 }
 
 function resolveParent(configured?: string): string {
@@ -172,7 +185,7 @@ export function createLinuxNetworkScope(options: ScopeOptions): LinuxNetworkScop
   const listTable = ["-j", "list", "table", "inet", tag]
   let installedLayout: string
   try {
-    runNft(nft, ["-f", "-"], `${setup.join("\n")}\n`)
+    applyNftBatch(nft, `${setup.join("\n")}\n`)
     installedLayout = readTable(runNft(nft, listTable)).layout
   } catch (error) {
     // The kernel applies a batch atomically. A terminated CLI may have lost its ACK.

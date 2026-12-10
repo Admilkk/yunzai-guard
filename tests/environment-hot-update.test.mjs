@@ -8,6 +8,12 @@ import { createHash } from "node:crypto"
 import { execFileSync, spawn } from "node:child_process"
 import { once } from "node:events"
 import { fileURLToPath } from "node:url"
+import {
+  excludedPortRanges,
+  legacyProjectPort,
+  onlyNonListeningConnections,
+} from "../dist/host/lock.js"
+import { parseWindowsTcpTable } from "../dist/host/windows-tcp.js"
 
 // 端到端验证热更新编排：用 CLI 还原到预置的“上一版本”，避免依赖 GitHub 发布。
 // 插件文件复制到临时目录运行，更新只改动副本。
@@ -23,25 +29,104 @@ async function until(predicate, message, timeout = 60000) {
     if (value) return value
     await sleep(100)
   }
-  throw new Error(message)
+  throw new Error(typeof message === "function" ? message() : message)
 }
 
-async function freePort() {
-  const probe = net.createServer()
-  await new Promise(resolve => probe.listen(0, "127.0.0.1", resolve))
-  const { port } = probe.address()
-  await new Promise(resolve => probe.close(resolve))
-  return port
+async function binding(port) {
+  const server = net.createServer()
+  server.listen({ host: "127.0.0.1", port, exclusive: true })
+  await once(server, "listening")
+  try {
+    return server.address().port
+  } finally {
+    await new Promise(resolve => server.close(resolve))
+  }
+}
+
+async function freePort(excluded) {
+  for (let count = 0; count < 8; count++) {
+    const port = await binding(0)
+    if (port !== excluded) return port
+  }
+  throw new Error("No separate panel fixture port")
+}
+
+async function projectDirectory(t) {
+  const parent = fs.realpathSync.native(os.tmpdir())
+  for (let count = 0; count < 8; count++) {
+    const root = fs.mkdtempSync(path.join(parent, "guard-hot-update-"))
+    if (process.platform !== "win32") return { root }
+    const projectId = createHash("sha256")
+      .update(fs.realpathSync.native(root).toLowerCase())
+      .digest("hex")
+      .slice(0, 16)
+    const legacy = legacyProjectPort(projectId)
+    try {
+      // Update tests start from an available project. Dedicated lock tests cover
+      // purpose-built conflicts; a pre-existing host reservation is not an update.
+      await binding(legacy)
+      return { root, legacy }
+    } catch (error) {
+      fs.rmdirSync(root)
+      if (!["EACCES", "EADDRINUSE"].includes(error.code)) throw error
+      const system = path.join(process.env.SystemRoot || "C:\\Windows", "System32")
+      const snapshot = (exe, args) => {
+        try {
+          return execFileSync(path.join(system, exe), args, {
+            encoding: "utf8",
+            windowsHide: true,
+            timeout: 5000,
+            maxBuffer: 4 * 1024 * 1024,
+          })
+        } catch {
+          return undefined
+        }
+      }
+      const raw = snapshot("netstat.exe", ["-anoq"])
+      const exclusions = snapshot("netsh.exe", [
+        "interface",
+        "ipv4",
+        "show",
+        "excludedportrange",
+        "protocol=tcp",
+      ])
+      let localRows, reserved
+      try {
+        if (raw !== undefined)
+          localRows = parseWindowsTcpTable(raw).filter(row => row.localPort === legacy)
+      } catch {}
+      try {
+        if (exclusions !== undefined)
+          reserved = excludedPortRanges(exclusions).some(([lo, hi]) => legacy >= lo && legacy <= hi)
+      } catch {}
+      const listening = raw?.split(/\r?\n/).some(line => {
+        const item = /^\s*TCP(?:v6)?\s+\S+:(\d+)\s+\S+\s+LISTENING\s+\d+\s*$/i.exec(line)
+        return item && Number(item[1]) === legacy
+      })
+      t.diagnostic(
+        "Update fixture post-refusal snapshot: " +
+          JSON.stringify({
+            bind: error.code,
+            reserved: reserved ?? "unknown",
+            listening: listening ?? "unknown",
+            strictOutboundEvidence: localRows ? onlyNonListeningConnections(localRows) : "unknown",
+            boundRows: localRows?.filter(row => row.state === "Bound").length,
+            establishedRows: localRows?.filter(row => row.state === "Established").length,
+          }),
+      )
+    }
+  }
+  throw new Error("No fresh Windows update fixture with an available project port")
 }
 
 async function fixture(t, settings = {}, extraEnv = {}) {
-  const root = fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()), "guard-hot-update-"))
+  const { root, legacy } = await projectDirectory(t)
   const plugin = path.join(root, "plugins", "yunzai-guard")
   for (const item of ["index.js", "dist", "native", "package.json"])
     fs.cpSync(path.join(repository, item), path.join(plugin, item), { recursive: true })
   const state = path.join(root, "data", "yunzai-guard")
   fs.mkdirSync(state, { recursive: true })
-  const port = await freePort()
+  const port = await freePort(legacy)
   fs.writeFileSync(
     path.join(state, "panel.json"),
     JSON.stringify({ host: "127.0.0.1", port, jwtSecret: "s".repeat(48) }),
@@ -117,6 +202,8 @@ setInterval(() => {}, 1000)
   })
   const online = await until(
     () => {
+      if (child.exitCode !== null || child.signalCode !== null)
+        throw new Error("Initial update fixture Host exited before it became online")
       const value = status()
       return value?.phase === "online" && value.workerPid ? value : undefined
     },
