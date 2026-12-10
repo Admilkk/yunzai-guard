@@ -1,0 +1,124 @@
+name: Qualify the exact release package
+
+on:
+  workflow_call:
+    inputs:
+      candidate:
+        type: string
+        required: true
+      publish:
+        type: boolean
+        default: false
+      tag:
+        type: string
+        default: ""
+    outputs:
+      archive-sha:
+        value: ${{ jobs.package.outputs.archive-sha }}
+      sums-sha:
+        value: ${{ jobs.package.outputs.sums-sha }}
+
+jobs:
+  package:
+    # Packaging, real ARM tests and (if approved) uploading use the same bytes on
+    # one runner; no unqualified package is uploaded as a public Actions artifact.
+    runs-on: windows-11-arm
+    timeout-minutes: 32
+    env:
+      CANDIDATE: ${{ inputs.candidate }}
+      TAG: ${{ inputs.tag }}
+    outputs:
+      archive-sha: ${{ steps.verified.outputs.archive-sha }}
+      sums-sha: ${{ steps.verified.outputs.sums-sha }}
+    steps:
+      - name: Require this run's exact reviewed commit
+        shell: pwsh
+        run: |
+          if ($env:CANDIDATE -cnotmatch '^[a-f0-9]{40}$' -or $env:CANDIDATE -cne $env:GITHUB_SHA) { throw 'Select this exact candidate SHA' }
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ inputs.candidate }}
+          persist-credentials: false
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 24.22.1
+          architecture: arm64
+      - name: Require native hardware, pinned Node and the exact version
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ([System.Runtime.InteropServices.RuntimeInformation]::OSArchitecture.ToString() -ne 'Arm64' -or (node -p process.arch) -ne 'arm64') { throw 'Native Windows ARM64 is mandatory' }
+          $principal = [Security.Principal.WindowsPrincipal]::new([Security.Principal.WindowsIdentity]::GetCurrent())
+          if (-not $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) { throw 'Packed AppContainer/WFP qualification requires admin on the isolated runner' }
+          $node = (Get-Command node).Source
+          if ((Get-FileHash -Algorithm SHA256 -LiteralPath $node).Hash.ToLowerInvariant() -ne '8bea91dc437fe01e7d92ef0efc6c9eaf654369aaba9b2d3e9841552ea7b95a00') { throw 'Wrong Node image' }
+          if ((git rev-parse HEAD) -cne $env:CANDIDATE) { throw 'Wrong checkout' }
+          $version = node -p "require('./package.json').version"
+          if ($version -cnotmatch '^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$' -or ($env:TAG -and $env:TAG -cne "v$version")) { throw 'Wrong version or tag' }
+          $work = Join-Path $env:RUNNER_TEMP 'guard-release-gate'
+          if (Test-Path -LiteralPath $work) { throw 'Qualification directory must start clean' }
+          New-Item -ItemType Directory -Path $work, (Join-Path $work 'temp'), (Join-Path $work 'extract') | Out-Null
+          "GUARD_GATE_WORK=$work" >> $env:GITHUB_ENV
+          "GUARD_GATE_VERSION=$version" >> $env:GITHUB_ENV
+          "TEMP=$(Join-Path $work 'temp')" >> $env:GITHUB_ENV
+          "TMP=$(Join-Path $work 'temp')" >> $env:GITHUB_ENV
+      - name: Install pinned build dependencies without lifecycle scripts
+        run: npm ci --include=dev --ignore-scripts
+      - name: Build the only production asset set
+        run: npm run build
+      - run: npm run package
+      - name: Verify package versions, SHA256SUMS, Windows PE and Linux ELF
+        id: verified
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          node scripts/verify-release-assets.mjs release (Join-Path $env:GUARD_GATE_WORK 'asset-proof.json')
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $sha = Get-FileHash -LiteralPath "release/yunzai-guard-v$env:GUARD_GATE_VERSION-linux-x64.tar.gz" -Algorithm SHA256
+          $sums = Get-FileHash -LiteralPath release/SHA256SUMS.txt -Algorithm SHA256
+          "archive-sha=$($sha.Hash.ToLowerInvariant())" >> $env:GITHUB_OUTPUT
+          "sums-sha=$($sums.Hash.ToLowerInvariant())" >> $env:GITHUB_OUTPUT
+      - name: Install the exact ARM ZIP, start and roll back on the real host
+        shell: pwsh
+        timeout-minutes: 5
+        run: |
+          node tests/windows-installed-package-acceptance.mjs (Join-Path $pwd 'release') arm64
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - name: Verify extracted exact ARM package TCP, IPC, broker recovery and interrupted updates
+        shell: pwsh
+        timeout-minutes: 6
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $output = Join-Path $PWD 'release'
+          $zip = Join-Path $output "yunzai-guard-v$env:GUARD_GATE_VERSION-win-arm64.zip"
+          $proof = Get-Content -LiteralPath (Join-Path $env:GUARD_GATE_WORK 'asset-proof.json') -Raw | ConvertFrom-Json -AsHashtable
+          if ((Get-FileHash -Algorithm SHA256 -LiteralPath $zip).Hash.ToLowerInvariant() -cne $proof.receipt[(Split-Path -Leaf $zip)].sha256) { throw 'ZIP changed after qualification' }
+          $extract = Join-Path $env:GUARD_GATE_WORK 'extract'
+          Expand-Archive -LiteralPath $zip -DestinationPath $extract
+          $env:GUARD_BOUNDARY_ASSETS = $output
+          $env:GUARD_BOUNDARY_PACKAGE_ROOT = Join-Path $extract 'yunzai-guard'
+          $node = Join-Path $env:GUARD_BOUNDARY_PACKAGE_ROOT 'runtime/node-v24.22.1-win-arm64/node.exe'
+          foreach ($test in @('windows-tcp-acceptance', 'windows-packed-boundaries')) {
+            $raw = Join-Path $env:GUARD_GATE_WORK "$test.raw"
+            & $node --test --test-reporter=tap --test-concurrency=1 "tests/$test.mjs" *> $raw
+            $result = $LASTEXITCODE
+            $summary = @(Get-Content -LiteralPath $raw | Where-Object { $_ -match '^(?:not )?ok [123] - [a-zA-Z0-9 ,/-]+\s*$|^# (?:tests|pass|fail|skipped|cancelled) \d+\s*$|^# (?:TCP|BOUNDARY): \{["a-zA-Z0-9_{}:;, ]+\}\s*$' })
+            $summary | Write-Output
+            if ($result -or ($summary -notcontains '# pass 3') -or ($summary -notcontains '# skipped 0') -or ($summary -notcontains '# fail 0')) { throw "$test did not pass all three cases" }
+          }
+      - name: Publish only the verified files from the explicit main dispatch
+        id: publish
+        if: ${{ inputs.publish && github.repository == 'Admilkk/yunzai-guard' && github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' }}
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_HOST: github.com
+        run: |
+          node scripts/publish-release.mjs release (Join-Path $env:GUARD_GATE_WORK 'asset-proof.json') $env:TAG $env:CANDIDATE
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - name: Report an unconfirmed publication result
+        if: ${{ failure() && steps.publish.outcome == 'failure' }}
+        shell: pwsh
+        run: |
+          "## $env:TAG publication was not confirmed" >> $env:GITHUB_STEP_SUMMARY
+          "Check the release and its draft before retrying. A digest failure leaves the draft unpublished; an external failure after the final publish operation must be reconciled with GitHub first. Do not re-upload an existing tag." >> $env:GITHUB_STEP_SUMMARY

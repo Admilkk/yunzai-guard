@@ -5,6 +5,7 @@ import { execFileSync, spawnSync } from "node:child_process"
 import { fileURLToPath } from "node:url"
 import { performance } from "node:perf_hooks"
 import test from "node:test"
+import { assertRestoredDacl } from "./helpers/windows-dacl.mjs"
 import {
   cleanupWindowsSandbox,
   compileWindowsSandbox,
@@ -241,7 +242,7 @@ test(
       const after = inspect(helper, "snapshot", { paths })
       report.after = after
       for (const [name, snapshot] of Object.entries(after)) {
-        assert.equal(snapshot.dacl, before[name].dacl)
+        assertRestoredDacl(snapshot.dacl, before[name].dacl)
         assert.equal(snapshot.dacl.includes(report.sid), false)
         assert.equal(snapshot.label.includes("(ML;"), false)
       }

@@ -345,9 +345,33 @@ test(
       ["interface", "ipv4", "show", "excludedportrange", "protocol=tcp"],
       { encoding: "utf8", windowsHide: true, timeout: 5000 },
     )
-    const range = excludedPortRanges(output).find(([start, end]) => start <= 59999 && end >= 40000)
-    if (!range) return t.skip("This Windows host has no excluded port in the legacy lock range")
-    const port = Math.max(40000, range[0])
+    const ranges = excludedPortRanges(output).filter(
+      ([start, end]) => start <= 59999 && end >= 40000,
+    )
+    if (!ranges.length)
+      return t.skip("This Windows host has no excluded port in the legacy lock range")
+    const table = execFileSync(
+      path.join(process.env.SystemRoot || "C:/Windows", "System32/netstat.exe"),
+      ["-ano"],
+      { encoding: "utf8", windowsHide: true, timeout: 5000 },
+    )
+    // A real service bound to an excluded port must be refused. Pick an
+    // unoccupied fixture port instead of mistaking that refusal for a bug.
+    const occupied = new Set(
+      [...table.matchAll(/^\s*TCP\s+\S+:(\d+)\s+/gim)].map(([, value]) => Number(value)),
+    )
+    let port
+    for (const [start, end] of ranges) {
+      for (let candidate = Math.max(40000, start); candidate <= Math.min(59999, end); candidate++) {
+        if (!occupied.has(candidate)) {
+          port = candidate
+          break
+        }
+      }
+      if (port !== undefined) break
+    }
+    if (port === undefined)
+      return t.skip("No unoccupied excluded port available for the real fixture")
     const projectId = (port - 40000).toString(16).padStart(6, "0") + "0".repeat(10)
     const lock = await acquireProjectLock({ projectId, controlPath: f.controlPath })
     try {
@@ -415,6 +439,31 @@ test("only fully identified non-listening connection rows permit the outbound co
     )
     assert.equal(denied.servers[0].listening, false)
   }
+})
+
+test("a listener appearing after the Windows connection snapshot still refuses admission", async t => {
+  const f = fixture(t)
+  const candidate = fakeBindings()
+  let probes = 0,
+    tables = 0
+  await assert.rejects(
+    acquireProjectLock(
+      { ...f, platform: "win32" },
+      {
+        ...candidate,
+        portListening: async () => ++probes === 2,
+        portExcluded: async () => false,
+        nonListeningConnections: async () => {
+          tables++
+          return true
+        },
+      },
+    ),
+    { code: "EACCES" },
+  )
+  assert.equal(probes, 2)
+  assert.equal(tables, 1)
+  assert.equal(candidate.servers[0].listening, false)
 })
 
 async function control(file, command) {

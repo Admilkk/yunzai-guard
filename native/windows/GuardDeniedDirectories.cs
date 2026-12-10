@@ -56,7 +56,12 @@ internal static partial class GuardSandbox
         foreach (FileSystemAccessRule rule in before.GetAccessRules(true, true, typeof(SecurityIdentifier)))
         {
             if (rule.AccessControlType == AccessControlType.Allow && rule.IdentityReference.Value.StartsWith("S-1-15-", StringComparison.Ordinal)) throw new IOException("Denied directory has an untracked AppContainer read grant; recover earlier scopes first");
-            result.AddAccessRule(new FileSystemAccessRule((SecurityIdentifier)rule.IdentityReference, rule.FileSystemRights, rule.InheritanceFlags, rule.PropagationFlags, rule.AccessControlType));
+            // Inherit-only ACEs can legitimately carry unmapped GENERIC_* rights for
+            // descendants. The enum-taking constructor rejects those raw bits and may
+            // alter Synchronize. Promote the same mask/flags through the raw factory.
+            var promoted = (FileSystemAccessRule)result.AccessRuleFactory(rule.IdentityReference,
+                (int)rule.FileSystemRights, false, rule.InheritanceFlags, rule.PropagationFlags, rule.AccessControlType);
+            result.AddAccessRule(promoted);
         }
         return result;
     }
@@ -204,15 +209,36 @@ internal static partial class GuardSandbox
         CheckDeniedProtected(current, ledger);
         var original = ParseDeniedAcl(ledger.originalDacl);
         var before = DeniedRuleGroups(original); var baseline = DeniedRuleGroups(ParseDeniedAcl(ledger.protectedDacl));
+        var required = DeniedRuleGroups(current);
         foreach (var pair in baseline)
         {
             List<FileSystemAccessRule> prior;
-            if (!before.TryGetValue(pair.Key, out prior)) prior = new List<FileSystemAccessRule>();
-            if (SameDeniedRules(pair.Value, prior)) continue;
+            if (before.TryGetValue(pair.Key, out prior) && SameDeniedRules(pair.Value, prior)) continue;
             foreach (var rule in pair.Value) current.RemoveAccessRuleSpecific(rule);
-            foreach (var rule in prior) current.AddAccessRule(rule);
+            required.Remove(pair.Key);
         }
-        current.SetAccessRuleProtection(original.AreAccessRulesProtected, false); return current;
+        // Promotion can coalesce an explicit ACE into an inheritable one. After removing
+        // the promoted ACEs, restore every original explicit group, including absent keys.
+        foreach (var pair in before)
+        {
+            List<FileSystemAccessRule> retained;
+            if (required.TryGetValue(pair.Key, out retained))
+            {
+                if (!SameDeniedRules(pair.Value, retained)) throw new IOException("Denied-directory original explicit ACL conflicts with an external change; ledger retained");
+                continue;
+            }
+            foreach (var rule in pair.Value) current.AddAccessRule(rule);
+            required.Add(pair.Key, pair.Value);
+        }
+        current.SetAccessRuleProtection(original.AreAccessRulesProtected, false);
+        var intent = DeniedRuleGroups(current);
+        if (intent.Count != required.Count) throw new IOException("Denied-directory restoration changed explicit ACL groups; ledger retained");
+        foreach (var pair in required)
+        {
+            List<FileSystemAccessRule> group;
+            if (!intent.TryGetValue(pair.Key, out group) || !SameDeniedRules(pair.Value, group)) throw new IOException("Denied-directory restoration changed an explicit ACL entry; ledger retained");
+        }
+        return current;
     }
     private static void CheckDeniedRestored(DirectorySecurity current, DeniedDirectoryLedger ledger)
     {
@@ -227,6 +253,11 @@ internal static partial class GuardSandbox
             if (!actual.TryGetValue(pair.Key, out group) || !SameDeniedRules(pair.Value, group)) throw new IOException("Denied-directory restoration intent does not match current ACL; ledger retained");
         }
         var original = DeniedRuleGroups(ParseDeniedAcl(ledger.originalDacl));
+        foreach (var pair in original)
+        {
+            List<FileSystemAccessRule> group;
+            if (!expected.TryGetValue(pair.Key, out group) || !SameDeniedRules(pair.Value, group)) throw new IOException("Denied-directory restoration intent omits an original explicit ACL entry; ledger retained");
+        }
         foreach (var pair in DeniedRuleGroups(ParseDeniedAcl(ledger.protectedDacl)))
         {
             List<FileSystemAccessRule> before, wanted, now;

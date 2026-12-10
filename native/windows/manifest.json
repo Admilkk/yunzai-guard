@@ -2,8 +2,8 @@
   "schemaVersion": 1,
   "platform": "win32",
   "architecture": "x64",
-  "sourceDigest": "f92bf871719ec7bf16202bf9fa1e2932261768e6eb9dea908efe9f3ea43e52ac",
+  "sourceDigest": "4defb5702178c748c5a9ec4a64d33b79c5245e68f8c07635c4b91a62d8469cfa",
   "file": "bin/win32-x64/GuardSandbox.exe",
-  "bytes": 125440,
-  "sha256": "277030488651e3050c41f3a0ace9c04a56c99c41f7c79362335c63856e8e849b"
+  "bytes": 126464,
+  "sha256": "cbf839fde7a7a29a89551e61fa3d2234034710b89d1e9785cf2c620220e9c755"
 }

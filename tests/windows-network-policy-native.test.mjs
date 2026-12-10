@@ -7,6 +7,7 @@ import net from "node:net"
 import os from "node:os"
 import path from "node:path"
 import test from "node:test"
+import { assertRestoredDacl } from "./helpers/windows-dacl.mjs"
 import { fileURLToPath } from "node:url"
 import { setTimeout as sleep } from "node:timers/promises"
 
@@ -15,13 +16,50 @@ const source = relative => fileURLToPath(new URL(relative, import.meta.url))
 const execOptions = { encoding: "utf8", windowsHide: true, timeout: 30000 }
 const systemRoot = process.env.SystemRoot || "C:\\Windows"
 const compiler = path.join(systemRoot, "Microsoft.NET/Framework64/v4.0.30319/csc.exe")
+const powerShell = path.join(systemRoot, "System32/WindowsPowerShell/v1.0/powershell.exe")
+
+function scratchDirectory(t) {
+  const temp = fs.realpathSync.native(os.tmpdir())
+  const scratch = fs.mkdtempSync(path.join(temp, "guard-native-wfp-"))
+  t.after(async () => {
+    const info = await fs.promises.lstat(scratch)
+    assert.ok(info.isDirectory() && !info.isSymbolicLink())
+    const canonical = fs.realpathSync.native(scratch)
+    assert.equal(path.dirname(canonical), temp)
+    assert.match(path.basename(canonical), /^guard-native-wfp-[a-z0-9]+$/i)
+    // Windows may briefly retain an executable mapping after its process and job exit.
+    // Do not force ACL takeover or hide a persistent deletion failure.
+    await fs.promises.rm(canonical, {
+      recursive: true,
+      force: false,
+      maxRetries: 10,
+      retryDelay: 100,
+    })
+    await assert.rejects(fs.promises.lstat(canonical), { code: "ENOENT" })
+  })
+  return scratch
+}
+
+function readDacls(...paths) {
+  const script =
+    "$ErrorActionPreference='Stop';" +
+    "$paths=[string[]](ConvertFrom-Json $env:GUARD_WFP_DACL_PATHS);" +
+    "$acls=@(foreach($p in $paths){$acl=[IO.Directory]::GetAccessControl($p);" +
+    "@{owner=$acl.GetOwner([Security.Principal.SecurityIdentifier]).Value;dacl=$acl.GetSecurityDescriptorSddlForm([Security.AccessControl.AccessControlSections]::Access)}});" +
+    "ConvertTo-Json -InputObject $acls -Compress"
+  return JSON.parse(
+    execFileSync(powerShell, ["-NoProfile", "-NonInteractive", "-Command", script], {
+      ...execOptions,
+      env: { ...process.env, GUARD_WFP_DACL_PATHS: JSON.stringify(paths) },
+    }),
+  )
+}
 
 test(
   "elevated WFP dynamic policy installs ordered package filters and removes them at close",
   { skip: enabled ? false : "requires elevated Windows and GUARD_TEST_NATIVE_WFP=1" },
   t => {
-    const scratch = fs.mkdtempSync(path.join(os.tmpdir(), "guard-native-wfp-"))
-    t.after(() => fs.rmSync(scratch, { recursive: true, force: true }))
+    const scratch = scratchDirectory(t)
     const probe = path.join(scratch, "probe.exe")
     execFileSync(
       compiler,
@@ -78,8 +116,9 @@ test(
     timeout: 60000,
   },
   async t => {
-    const scratch = fs.mkdtempSync(path.join(os.tmpdir(), "guard-native-wfp-"))
-    t.after(() => fs.rmSync(scratch, { recursive: true, force: true }))
+    const descendantStdio = process.env.GUARD_TEST_WFP_DESCENDANT_STDIO ?? "ignore"
+    assert.ok(["ignore", "inherit"].includes(descendantStdio))
+    const scratch = scratchDirectory(t)
     const broker = path.join(scratch, "GuardSandbox.exe")
     execFileSync(
       compiler,
@@ -103,6 +142,8 @@ test(
     const session = path.join(scratch, "session")
     fs.mkdirSync(data, { recursive: true })
     fs.mkdirSync(session)
+    const journal = path.join(session, "journal.json")
+    const originalDacls = readDacls(project, data)
     const executable = path.join(project, "node.exe")
     fs.copyFileSync(process.execPath, executable)
     const descendantExecutable = path.join(project, "descendant-node.exe")
@@ -209,7 +250,7 @@ const results = await Promise.all(targets.map(probe))
 console.error(JSON.stringify(results))
 if (probeChild) fs.writeFileSync(${JSON.stringify(descendantReport)}, JSON.stringify(results))
 else {
-  const child = spawn(${JSON.stringify(descendantExecutable)}, [...process.execArgv, "descendant"], { windowsHide: true, stdio: "ignore" })
+  const child = spawn(${JSON.stringify(descendantExecutable)}, [...process.execArgv, "descendant"], { windowsHide: true, stdio: ${JSON.stringify(descendantStdio)} })
   const exit = await new Promise((resolve, reject) => {
     const timeout = setTimeout(() => {
       child.kill()
@@ -229,7 +270,7 @@ else {
           "--root",
           project,
           "--journal",
-          path.join(session, "journal.json"),
+          journal,
           "--write",
           data,
           "--network",
@@ -287,6 +328,23 @@ else {
         targets.map(target => target.received()),
         [2, 0, 0, 2, 0],
       )
+      t.diagnostic("Verified worker and descendant egress verdicts and loopback receiver counts")
+      assert.doesNotMatch(
+        diagnostics,
+        /WFP session cleanup failed|Sandbox cleanup journal retained/,
+      )
+      assert.throws(() => fs.lstatSync(journal), { code: "ENOENT" })
+      const restored = readDacls(project, data)
+      assert.equal(restored.length, originalDacls.length)
+      for (const [index, acl] of restored.entries()) {
+        assert.equal(
+          acl.owner,
+          originalDacls[index].owner,
+          "Sandbox must preserve fixture ownership",
+        )
+        assertRestoredDacl(acl.dacl, originalDacls[index].dacl, "Sandbox must restore fixture DACL")
+      }
+      t.diagnostic("Verified broker cleanup journal removal and original fixture DACLs")
     } finally {
       try {
         if (exempted)

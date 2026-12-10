@@ -8,9 +8,19 @@ import { fileURLToPath } from "node:url"
 import { create as createTar } from "tar"
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..")
-const out = path.join(root, "release")
+const args = process.argv.slice(2)
+if (args.length && (args.length !== 2 || args[0] !== "--output"))
+  throw new Error("Usage: node scripts/package.mjs [--output tests/runs/<fresh-directory>]")
+const out = args.length ? path.resolve(args[1]) : path.join(root, "release")
+if (args.length) {
+  const runs = path.join(root, "tests", "runs")
+  if (path.dirname(out) !== runs || fs.existsSync(out) || fs.realpathSync(runs) !== runs)
+    throw new Error("Custom package output must be a fresh direct child of tests/runs")
+} else if (fs.existsSync(out) && fs.lstatSync(out).isSymbolicLink()) {
+  throw new Error("Release output cannot be a symbolic link")
+}
 const pkg = JSON.parse(fs.readFileSync(path.join(root, "package.json"), "utf8"))
-const { windowsNode, bundledNode, downloadNode } = await import(
+const { windowsNodeProfiles, bundledNode, downloadNode } = await import(
   new URL("../dist/dependencies/node.js", import.meta.url)
 )
 const files = [
@@ -78,7 +88,9 @@ function archive(directory, file) {
         /** Windows 文件模式不能反映 Linux 辅助程序的执行权限。 */
         onWriteEntry(entry) {
           if (
-            entry.path === `${base}/native/bubblewrap/bin/linux-x64/bwrap` ||
+            /^native\/bubblewrap\/bin\/linux-(x64|arm64)\/bwrap$/.test(
+              entry.path.slice(base.length + 1),
+            ) ||
             entry.path === `${base}/native/process-identity/bin/linux-x64/process-identity`
           )
             entry.stat.mode = 0o755
@@ -90,23 +102,29 @@ function archive(directory, file) {
 
 if (!fs.existsSync(path.join(root, "dist", "launcher.js")))
   throw new Error("请先执行 npm run build")
+// Refuse publishing an architecture-labelled archive with missing/stale native files.
+run(process.execPath, ["scripts/build-bubblewrap.mjs"], root)
+run(process.execPath, ["scripts/build-process-identity.mjs"], root)
 fs.rmSync(out, { recursive: true, force: true })
 const staging = path.join(out, "staging")
 
 const linux = path.join(staging, "linux", "yunzai-guard")
 stage(linux)
 archive(linux, path.join(out, `${name}-linux-x64.tar.gz`))
+archive(linux, path.join(out, `${name}-linux-arm64.tar.gz`))
 archive(linux, path.join(out, `${name}-macos.tar.gz`))
 
-const windows = path.join(staging, "windows", "yunzai-guard")
-stage(windows)
-const node = bundledNode(windows)
-fs.mkdirSync(path.dirname(node), { recursive: true })
-await downloadNode(node)
-archive(windows, path.join(out, `${name}-win-x64.zip`))
-const exe = path.join(out, `node-v${windowsNode.version}-win-x64.exe`)
-fs.copyFileSync(node, exe)
-fs.chmodSync(exe, 0o644)
+for (const [arch, profile] of Object.entries(windowsNodeProfiles)) {
+  const windows = path.join(staging, `windows-${arch}`, "yunzai-guard")
+  stage(windows)
+  const node = bundledNode(windows, arch)
+  fs.mkdirSync(path.dirname(node), { recursive: true })
+  await downloadNode(node, arch)
+  archive(windows, path.join(out, `${name}-win-${arch}.zip`))
+  const exe = path.join(out, `node-v${profile.version}-win-${arch}.exe`)
+  fs.copyFileSync(node, exe)
+  fs.chmodSync(exe, 0o644)
+}
 
 fs.rmSync(staging, { recursive: true, force: true })
 const sums = fs

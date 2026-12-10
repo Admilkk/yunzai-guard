@@ -8,6 +8,7 @@ import test from "node:test"
 import { fileURLToPath, pathToFileURL } from "node:url"
 
 const supported = ["win32", "linux"].includes(process.platform)
+const hasNativeIdentity = process.arch === "x64"
 const dist = path.resolve(
   process.env.GUARD_TEST_PRIVATE_DIST ?? fileURLToPath(new URL("../dist", import.meta.url)),
 )
@@ -245,7 +246,7 @@ async function scenarioFixture(scenario, existing) {
   const childFile = path.join(root, "registration-child.mjs")
   fs.writeFileSync(
     childFile,
-    `import {registerCurrentPm2Application} from ${JSON.stringify(pathToFileURL(path.join(copiedDist, "pm2/auto.js")).href)};process.on('message',m=>{if(m?.type==='stop')process.exit(0)});process.once('disconnect',()=>process.exit(1));setTimeout(()=>process.exit(1),65000);let result;try{await registerCurrentPm2Application({root:${JSON.stringify(project)},launcherPath:${JSON.stringify(path.join(copiedDist, "launcher.js"))},shutdownTimeout:1000,startupTimeout:5000,requestRestart:true,bootstrapRedisPid:null});result={unexpectedSuccess:true}}catch(error){result={error:error.message}}process.send({type:'result',...result},()=>{});\n`,
+    `import {registerCurrentPm2Application} from ${JSON.stringify(pathToFileURL(path.join(copiedDist, "pm2/auto.js")).href)};process.on('message',m=>{if(m?.type==='stop')process.exit(0)});process.once('disconnect',()=>process.exit(1));setTimeout(()=>process.exit(1),65000);let result;try{await registerCurrentPm2Application({root:${JSON.stringify(project)},launcherPath:${JSON.stringify(path.join(copiedDist, "launcher.js"))},shutdownTimeout:1000,startupTimeout:5000,requestRestart:true,bootstrapRedisPid:null});result={unexpectedSuccess:true}}catch(error){result={error:error.message,errorCode:error.code,errorResult:error.result}}process.send({type:'result',...result},()=>{});\n`,
   )
   const configFile = path.join(root, "case.json")
   fs.writeFileSync(
@@ -302,12 +303,22 @@ for (const existing of [false, true])
             45000,
           )
           assert.equal(result.result.unexpectedSuccess, undefined)
-          assert.match(
-            result.result.error,
-            scenario === "missing"
-              ? /Cannot find|not found|MODULE_NOT_FOUND/i
-              : /PM2 代理协议缺失或不兼容，未执行登记/,
-          )
+          if (hasNativeIdentity) {
+            assert.match(
+              result.result.error,
+              scenario === "missing"
+                ? /Cannot find|not found|MODULE_NOT_FOUND/i
+                : /PM2 代理协议缺失或不兼容，未执行登记/,
+            )
+          } else {
+            assert.equal(result.result.errorCode, "UNSUPPORTED_PLATFORM_OR_ARCH")
+            assert.equal(result.result.errorResult, "refused-before-action")
+            assert.deepEqual(
+              result.endpoints.map(endpoint => endpoint.url),
+              [ready.initialEndpoint],
+              "An unsupported native identity may not open or replace an Inspector",
+            )
+          }
           assert.deepEqual(result.metadataAfter, result.metadataBefore)
           assert.equal(result.methodsUnchanged, true)
           assert.equal(fs.existsSync(probe.sentinel), false, "Cached old register was never called")
@@ -323,10 +334,11 @@ for (const existing of [false, true])
             ).json()
             assert.ok(targets.some(x => x.webSocketDebuggerUrl === ready.initialEndpoint))
           } else {
-            assert.ok(
-              result.endpoints.some(x => typeof x.url === "string"),
-              "Actual temporary Inspector was observed open",
-            )
+            if (hasNativeIdentity)
+              assert.ok(
+                result.endpoints.some(x => typeof x.url === "string"),
+                "Actual temporary Inspector was observed open",
+              )
             assert.equal(result.finalEndpoint, null, "auto finally closed its temporary endpoint")
           }
         } catch (error) {

@@ -10,6 +10,7 @@ import { setTimeout as delay } from "node:timers/promises"
 import { fileURLToPath } from "node:url"
 import { promisify } from "node:util"
 import test from "node:test"
+import { bundledBubblewrap } from "../dist/dependencies/linux-bwrap.js"
 import { createLinuxNetworkScope } from "../dist/sandbox/linux-network.js"
 
 const run = promisify(execFile)
@@ -43,10 +44,19 @@ test(
   async t => {
     // The caller must run this fixture in fresh network and mount namespaces.
     assert.notEqual(fs.readlinkSync("/proc/self/ns/net"), fs.readlinkSync("/proc/1/ns/net"))
+    assert.notEqual(fs.readlinkSync("/proc/self/ns/mnt"), fs.readlinkSync("/proc/1/ns/mnt"))
     assert.equal(fs.statfsSync("/sys/fs/cgroup").type, 0x63677270)
 
     const temporary = fs.mkdtempSync(path.join(os.tmpdir(), "guard-linux-network-"))
-    t.after(() => fs.rmSync(temporary, { recursive: true, force: true }))
+    const previousTemp = process.env.TMPDIR
+    const batchTemp = path.join(temporary, "batches")
+    fs.mkdirSync(batchTemp, { mode: 0o700 })
+    process.env.TMPDIR = batchTemp
+    t.after(() => {
+      if (previousTemp === undefined) delete process.env.TMPDIR
+      else process.env.TMPDIR = previousTemp
+      fs.rmSync(temporary, { recursive: true, force: true })
+    })
     const addon = path.join(temporary, "loopback.node")
     const source = fileURLToPath(new URL("./fixtures/linux-network-addon.c", import.meta.url))
     await run("cc", [
@@ -102,6 +112,7 @@ test(
       ],
     })
     t.after(() => scope.close())
+    assert.deepEqual(fs.readdirSync(batchTemp), [], "The private nft batch must not be retained")
     const initial = await scope.readCounters()
     assert.deepEqual(
       initial.map(row => row.packets),
@@ -126,8 +137,8 @@ test(
     await delay(30)
     assert.deepEqual(received, ["audit"])
     const bubblewrap =
-      process.env.GUARD_TEST_BWRAP_PATH ??
-      fileURLToPath(new URL("../native/bubblewrap/bin/linux-x64/bwrap", import.meta.url))
+      process.env.GUARD_TEST_BWRAP_PATH ||
+      bundledBubblewrap(fileURLToPath(new URL("../", import.meta.url)))
     const node = fs.realpathSync(process.execPath)
     const systemDirs = ["/usr", "/bin", "/lib", "/lib64"].filter(dir => fs.existsSync(dir))
     const sandboxArgs = [

@@ -12,7 +12,8 @@ export function resolveBundle(options: NativeIdentityOptions): {
   root: string
   executable: string
 } {
-  if (!["win32", "linux"].includes(process.platform) || process.arch !== "x64")
+  const target = `${process.platform}-${process.arch}`
+  if (!["win32-x64", "win32-arm64", "linux-x64"].includes(target))
     fail("UNSUPPORTED_PLATFORM_OR_ARCH", "refused-before-action")
   const root = fs.realpathSync.native(
     options.bundleRoot ?? fileURLToPath(new URL("../../native/process-identity", import.meta.url)),
@@ -67,8 +68,7 @@ export function resolveBundle(options: NativeIdentityOptions): {
   const item = object(found[0])
   keys(item, ["platform", "architecture", "file", "sha256", "bytes", "format"])
   if (
-    typeof item.file !== "string" ||
-    !item.file.startsWith("bin/") ||
+    item.file !== `bin/${target}/process-identity${process.platform === "win32" ? ".exe" : ""}` ||
     typeof item.sha256 !== "string" ||
     !/^[a-f0-9]{64}$/.test(item.sha256) ||
     item.format !== (process.platform === "win32" ? "pe-framework" : "elf-static")
@@ -77,6 +77,24 @@ export function resolveBundle(options: NativeIdentityOptions): {
   const executable = regular(item.file)
   if (fs.statSync(executable).size !== integer(item.bytes) || hashFile(executable) !== item.sha256)
     fail("UNSUPPORTED_NODE_PROFILE")
+  if (target === "win32-arm64") {
+    // This helper has an ARM64 PE image, not an emulated x64 or AnyCPU substitute.
+    const file = fs.openSync(executable, "r")
+    try {
+      const dos = Buffer.alloc(64),
+        pe = Buffer.alloc(6)
+      if (
+        fs.readSync(file, dos, 0, dos.length, 0) !== dos.length ||
+        dos.readUInt16LE(0) !== 0x5a4d ||
+        fs.readSync(file, pe, 0, pe.length, dos.readUInt32LE(0x3c)) !== pe.length ||
+        pe.readUInt32LE(0) !== 0x4550 ||
+        pe.readUInt16LE(4) !== 0xaa64
+      )
+        fail("UNSUPPORTED_NODE_PROFILE")
+    } finally {
+      fs.closeSync(file)
+    }
+  }
   if (process.platform === "linux") fs.accessSync(executable, fs.constants.X_OK)
   return { root, executable }
 }

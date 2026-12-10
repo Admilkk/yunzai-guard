@@ -8,6 +8,7 @@ const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..")
 const sourceRoot = path.join(root, "native", "process-identity")
 const sourceNames = [
   "WindowsIdentity.cs",
+  "WindowsLifecycle.cs",
   "linux_identity.c",
   "native_json.h",
   "native_sha256.h",
@@ -22,7 +23,16 @@ for (let at = 0; at < args.length; at++) {
   const arg = args[at]
   if (arg === "--build" && !options.build) options.build = true
   else if (
-    ["--output", "--verify-root", "--zig", "--csc", "--target"].includes(arg) &&
+    [
+      "--output",
+      "--verify-root",
+      "--zig",
+      "--csc",
+      "--dotnet",
+      "--roslyn",
+      "--framework",
+      "--target",
+    ].includes(arg) &&
     args[at + 1] &&
     !args[at + 1].startsWith("--")
   ) {
@@ -31,8 +41,8 @@ for (let at = 0; at < args.length; at++) {
     options[key] = args[++at]
   } else throw new Error(`Unsupported argument ${arg}`)
 }
-if (!["all", "win32-x64", "linux-x64"].includes(options.target))
-  throw new Error("Unsupported target")
+const targetsExpected = ["win32-x64", "win32-arm64", "linux-x64"]
+if (!["all", ...targetsExpected].includes(options.target)) throw new Error("Unsupported target")
 function ordinary(file) {
   const st = fs.lstatSync(file)
   if (!st.isFile() || st.isSymbolicLink()) throw new Error(`Expected ordinary file: ${file}`)
@@ -73,7 +83,7 @@ function verify(directory) {
   for (const item of manifest.artifacts) {
     const target = `${item.platform}-${item.architecture}`
     if (
-      !["win32-x64", "linux-x64"].includes(target) ||
+      !targetsExpected.includes(target) ||
       targets.has(target) ||
       item.file !== `bin/${target}/process-identity${item.platform === "win32" ? ".exe" : ""}` ||
       item.format !== (item.platform === "win32" ? "pe-framework" : "elf-static")
@@ -82,16 +92,29 @@ function verify(directory) {
     const file = resolve(item.file)
     if (ordinary(file).size !== item.bytes || hash(file) !== item.sha256)
       throw new Error(`Artifact mismatch: ${target}`)
+    if (target === "win32-arm64") assertArm64Pe(file)
     if (process.platform === "linux" && item.platform === "linux")
       fs.accessSync(file, fs.constants.X_OK)
     targets.add(target)
   }
   if (
-    (options.target === "all" && targets.size !== 2) ||
+    (options.target === "all" && targets.size !== targetsExpected.length) ||
     (options.target !== "all" && !targets.has(options.target))
   )
     throw new Error("Missing native artifact")
   return { manifestSha256: hash(resolve("manifest.json")), artifacts: manifest.artifacts }
+}
+function assertArm64Pe(file) {
+  const image = fs.readFileSync(file)
+  const offset = image.length >= 64 ? image.readUInt32LE(0x3c) : -1
+  if (
+    offset < 64 ||
+    offset + 6 > image.length ||
+    image.readUInt16LE(0) !== 0x5a4d ||
+    image.readUInt32LE(offset) !== 0x4550 ||
+    image.readUInt16LE(offset + 4) !== 0xaa64
+  )
+    throw new Error("Expected an ARM64 process identity PE image")
 }
 function run(executable, commandArgs, name, output, env = process.env) {
   const started = Date.now()
@@ -133,7 +156,14 @@ function publicReceipt(receipt, output) {
   }
 }
 if (!options.build) {
-  if (options.output || options.zig || options.csc)
+  if (
+    options.output ||
+    options.zig ||
+    options.csc ||
+    options.dotnet ||
+    options.roslyn ||
+    options.framework
+  )
     throw new Error("Compiler/output options require explicit --build")
   process.stdout.write(
     JSON.stringify(
@@ -167,10 +197,10 @@ if (!options.build) {
   }
   const builds = [],
     artifacts = []
-  const add = (platform, file, format, receipt) => {
+  const add = (platform, file, format, receipt, architecture = "x64") => {
     const item = {
       platform,
-      architecture: "x64",
+      architecture,
       file: path.relative(bundle, file).split(path.sep).join("/"),
       sha256: hash(file),
       bytes: ordinary(file).size,
@@ -184,7 +214,7 @@ if (!options.build) {
     })
     artifacts.push(item)
   }
-  if (options.target !== "linux-x64") {
+  if (options.target === "all" || options.target === "win32-x64") {
     const csc = path.resolve(
       options.csc ??
         path.join(
@@ -216,7 +246,74 @@ if (!options.build) {
     )
     add("win32", file, "pe-framework", receipt)
   }
-  if (options.target !== "win32-x64") {
+  if (options.target === "all" || options.target === "win32-arm64") {
+    // Legacy Framework csc cannot emit ARM64 PE. Use the pinned Roslyn SDK
+    // compiler against the .NET Framework 4.8.1 reference assemblies.
+    const dotnetRoot = path.join(process.env.ProgramFiles ?? "C:/Program Files", "dotnet")
+    const dotnet = path.resolve(options.dotnet ?? path.join(dotnetRoot, "dotnet.exe"))
+    const roslyn = path.resolve(
+      options.roslyn ?? path.join(dotnetRoot, "sdk", "9.0.310", "Roslyn", "bincore", "csc.dll"),
+    )
+    const framework = path.resolve(
+      options.framework ??
+        path.join(
+          process.env["ProgramFiles(x86)"] ?? "C:/Program Files (x86)",
+          "Reference Assemblies/Microsoft/Framework/.NETFramework/v4.8.1",
+        ),
+    )
+    ordinary(dotnet)
+    ordinary(roslyn)
+    if (hash(roslyn) !== "cd8d5d7aa45d51da8209e94614125ccf1f8360e2faa05cf9184b3c645f9b4f6d")
+      throw new Error("Windows ARM64 Roslyn toolchain hash mismatch")
+    const references = [
+      "mscorlib.dll",
+      "System.dll",
+      "System.Core.dll",
+      "System.Management.dll",
+      "System.Web.Extensions.dll",
+    ].map(name => path.join(framework, name))
+    for (const item of references) ordinary(item)
+    const directory = path.join(bundle, "bin", "win32-arm64")
+    fs.mkdirSync(directory, { recursive: true })
+    const file = path.join(directory, "process-identity.exe")
+    const receipt = run(
+      dotnet,
+      [
+        roslyn,
+        "/nologo",
+        "/noconfig",
+        "/nostdlib+",
+        "/optimize+",
+        "/deterministic+",
+        "/platform:arm64",
+        "/target:exe",
+        `/pathmap:${bundle}=<bundle>`,
+        `/out:${file}`,
+        ...references.map(item => `/reference:${item}`),
+        path.join(bundle, "WindowsLifecycle.cs"),
+      ],
+      "roslyn-arm64",
+      output,
+    )
+    assertArm64Pe(file)
+    add(
+      "win32",
+      file,
+      "pe-framework",
+      {
+        ...receipt,
+        roslynSha256: hash(roslyn),
+        referenceSha256: Object.fromEntries(
+          references.map(item => [path.basename(item), hash(item)]),
+        ),
+        args: receipt.args.map(value =>
+          value.replace(roslyn, "<roslyn>/csc.dll").replaceAll(framework, "<net481-reference>"),
+        ),
+      },
+      "arm64",
+    )
+  }
+  if (options.target === "all" || options.target === "linux-x64") {
     const zig = path.resolve(
       options.zig ??
         path.join(

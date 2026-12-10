@@ -141,7 +141,9 @@ async function fetchViaRedirect(version: string): Promise<LatestResult> {
   const base = `${downloadPrefix}${encodeURIComponent(tag)}/`
   const names = [
     `yunzai-guard-${tag}-win-x64.zip`,
+    `yunzai-guard-${tag}-win-arm64.zip`,
     `yunzai-guard-${tag}-linux-x64.tar.gz`,
+    `yunzai-guard-${tag}-linux-arm64.tar.gz`,
     `yunzai-guard-${tag}-macos.tar.gz`,
     "SHA256SUMS.txt",
   ]

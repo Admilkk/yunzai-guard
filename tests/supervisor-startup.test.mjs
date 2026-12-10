@@ -12,6 +12,9 @@ const repository = path.dirname(path.dirname(fileURLToPath(import.meta.url)))
 const build = process.env.GUARD_TEST_STARTUP_BUILD || path.join(repository, "dist")
 const { M } = await import(pathToFileURL(path.join(build, "shared/messages.js")).href)
 const { field, notice } = await import(pathToFileURL(path.join(build, "shared/notice.js")).href)
+const { isWindowsNodeArch, windowsNodeProfiles } = await import(
+  pathToFileURL(path.join(build, "shared/windows-node-profile.js")).href
+)
 
 // 使用自有模拟资源执行真实编译函数体，不启动顶层 supervisor 服务、进程处理器或应用。
 function evaluate(file, names, bindings) {
@@ -600,45 +603,92 @@ test("failed candidate cleanup retains its session snapshot while resume restore
 
 test("actual Host preflight checks platform, architecture, version and exact image without touching children", () => {
   const file = path.join(build, "native-process/index.js")
-  const digest = "d702daa815eabbff763c7d3808e235cf031cf2ca70211b56847bc72f51e240e5"
-  for (const change of [
-    { platform: "linux" },
-    { arch: "arm64" },
-    { version: "v24.22.2" },
-    { sha: "0".repeat(64) },
-    {},
-  ]) {
-    let hashes = 0
-    const api = evaluate(file, ["assertOriginalWindowsChildProbeRuntime"], {
-      process: {
-        platform: "win32",
-        arch: "x64",
-        version: "v24.22.1",
-        execPath: "owned-node",
-        ...change,
-      },
-      qualifiedProbeImage: digest,
-      probeRuntimeQualified: undefined,
-      hashFile() {
-        hashes++
-        return change.sha ?? digest
-      },
-      fail(code, outcome) {
-        const error = new Error(code)
-        error.outcome = outcome
-        throw error
-      },
-    })
-    if (Object.keys(change).length)
-      assert.throws(
-        api.assertOriginalWindowsChildProbeRuntime,
-        error =>
-          error.message === "UNSUPPORTED_NODE_PROFILE" && error.outcome === "refused-before-action",
-      )
-    else {
-      api.assertOriginalWindowsChildProbeRuntime()
-      api.assertOriginalWindowsChildProbeRuntime()
-      assert.equal(hashes, 1)
+  const digests = {
+    x64: "d702daa815eabbff763c7d3808e235cf031cf2ca70211b56847bc72f51e240e5",
+    arm64: "8bea91dc437fe01e7d92ef0efc6c9eaf654369aaba9b2d3e9841552ea7b95a00",
+  }
+  const refused = error =>
+    error.message === "UNSUPPORTED_NODE_PROFILE" && error.outcome === "refused-before-action"
+  for (const arch of ["x64", "arm64"]) {
+    const otherArch = arch === "x64" ? "arm64" : "x64"
+    for (const change of [
+      { platform: "linux" },
+      { arch: "arm" },
+      { version: "v24.22.2" },
+      { sha: "0".repeat(64) },
+      { sha: digests[otherArch] },
+      {},
+    ]) {
+      let hashes = 0
+      const api = evaluate(file, ["assertOriginalWindowsChildProbeRuntime"], {
+        process: {
+          platform: "win32",
+          arch,
+          version: "v24.22.1",
+          execPath: "owned-node",
+          ...change,
+        },
+        isWindowsNodeArch,
+        windowsNodeProfiles,
+        probeRuntimeQualified: undefined,
+        hashFile() {
+          hashes++
+          return change.sha ?? digests[arch]
+        },
+        fail(code, outcome) {
+          const error = new Error(code)
+          error.outcome = outcome
+          throw error
+        },
+      })
+      if (Object.keys(change).length) {
+        assert.throws(api.assertOriginalWindowsChildProbeRuntime, refused)
+        assert.equal(hashes, "sha" in change ? 1 : 0)
+      } else {
+        api.assertOriginalWindowsChildProbeRuntime()
+        api.assertOriginalWindowsChildProbeRuntime()
+        assert.equal(hashes, 1)
+        api.context.process.execPath = "another-node"
+        api.assertOriginalWindowsChildProbeRuntime()
+        assert.equal(hashes, 2)
+        api.context.process.arch = otherArch
+        assert.throws(api.assertOriginalWindowsChildProbeRuntime, refused)
+        assert.equal(hashes, 3)
+      }
+    }
+  }
+})
+
+test("Windows launcher keeps either matching official IPC runtime and refuses a mismatched one", async () => {
+  const file = path.join(build, "dependencies/start.js")
+  for (const arch of ["x64", "arm64"]) {
+    const other = arch === "arm64" ? "x64" : "arm64"
+    for (const [image, connected, pm2] of [
+      [arch, true, false],
+      [other, true, false],
+      [other, false, true],
+    ]) {
+      const calls = []
+      const executable = image + "-node.exe"
+      const api = evaluate(file, ["usePreparedNode"], {
+        process: { platform: "win32", arch, execPath: executable, connected },
+        hasPm2Environment: () => pm2,
+        nodeReady(file, actualArch) {
+          calls.push([file, actualArch])
+          return file === executable && actualArch === image
+        },
+        prepareNode() {
+          assert.fail("must not replace a managed runtime")
+        },
+        spawn() {
+          assert.fail("must not spawn a replacement")
+        },
+        fileURLToPath,
+        URL,
+      })
+      if (image === arch) assert.equal(await api.usePreparedNode(), false)
+      else await assert.rejects(api.usePreparedNode(), { message: M.dependencies.managerNode })
+      assert.deepEqual(calls, [[executable, arch]])
     }
   }
 })

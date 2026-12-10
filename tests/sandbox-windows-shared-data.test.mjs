@@ -4,6 +4,7 @@ import path from "node:path"
 import { execFileSync } from "node:child_process"
 import { fileURLToPath } from "node:url"
 import test from "node:test"
+import { assertRestoredDacl } from "./helpers/windows-dacl.mjs"
 import {
   compileWindowsSandbox,
   spawnWindowsSandbox,
@@ -155,7 +156,7 @@ socket.write(JSON.stringify({type:'probe-result',request:message.request,result}
         const after = snapshot(helper, directories)
         report.after = after
         for (const name of Object.keys(before)) {
-          assert.equal(after[name].dacl, before[name].dacl)
+          assertRestoredDacl(after[name].dacl, before[name].dacl)
           assert.equal(after[name].label.includes(";;;LW)"), false)
         }
         // 移除 Guard 无需导出业务数据，文件及其原格式保持一致。

@@ -62,6 +62,8 @@ const operations = `
 const childCode =
   operations +
   `fs.writeFileSync(writable+'/external-report.json',JSON.stringify(await checks('external')));setInterval(()=>{},1000);`
+const childProgram = path.join(sandbox, "external-probe.mjs")
+fs.writeFileSync(childProgram, childCode)
 const workerCode =
   operations +
   `import {parentPort} from 'node:worker_threads';parentPort.postMessage(await checks('worker'));`
@@ -75,7 +77,7 @@ const script =
   channel.on('data',chunk=>{if(chunk.toString().includes('probe-ack'))receivedAck=true});
   const own=await checks('main');
   const worker=await new Promise((resolve,reject)=>{const task=new Worker(${JSON.stringify(workerCode)},{eval:true,type:'module'});task.once('message',resolve);task.once('error',reject)});
-  const external=spawn(process.execPath,['--input-type=module','-e',${JSON.stringify(childCode)}],{stdio:'ignore',detached:true,windowsHide:true});
+  const external=spawn(process.execPath,['--preserve-symlinks','--preserve-symlinks-main',${JSON.stringify(childProgram)}],{stdio:'inherit',detached:true,windowsHide:true});
   const deadline=Date.now()+8000;while(!fs.existsSync(writable+'/external-report.json')&&Date.now()<deadline)await new Promise(r=>setTimeout(r,20));
   const externalReport=JSON.parse(fs.readFileSync(writable+'/external-report.json','utf8'));
   while(!receivedAck&&Date.now()<deadline)await new Promise(r=>setTimeout(r,20));

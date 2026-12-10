@@ -42,14 +42,17 @@ function probe(t, body, rules = []) {
     ${body}
     console.log("completed");
   `
-  const result = spawnSync(process.execPath, ["--input-type=module", "-e", code], {
+  const driver = path.join(directory, "driver.mjs")
+  fs.writeFileSync(driver, code)
+  const result = spawnSync(process.execPath, [driver], {
     cwd: directory,
     env: { ...process.env, NODE_OPTIONS: "" },
     windowsHide: true,
     encoding: "utf8",
     timeout: 20000,
   })
-  assert.equal(result.status, 0, `${result.error ?? ""}${result.stderr}`)
+  assert.ifError(result.error)
+  assert.equal(result.status, 0, result.stderr)
   assert.equal(result.stdout.trim(), "completed")
 }
 

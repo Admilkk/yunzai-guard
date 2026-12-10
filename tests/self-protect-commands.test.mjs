@@ -60,13 +60,16 @@ function probe(t, body, settings = {}) {
     ${body}
     console.log(JSON.stringify({completed:true}));
   `
-  const result = spawnSync(process.execPath, ["--input-type=module", "-e", code], {
+  const driver = path.join(directory, "driver.mjs")
+  fs.writeFileSync(driver, code)
+  const result = spawnSync(process.execPath, [driver], {
     cwd: directory,
     encoding: "utf8",
     windowsHide: true,
     timeout: 20000,
   })
-  assert.equal(result.status, 0, `${result.error ?? ""}${result.stderr}`)
+  assert.ifError(result.error)
+  assert.equal(result.status, 0, result.stderr)
   assert.equal(fs.readFileSync(sentinel, "utf8"), "original")
   assert.equal(fs.readFileSync(ordinary, "utf8"), "business")
   assert.equal(JSON.parse(result.stdout.trim().split(/\r?\n/).at(-1)).completed, true)

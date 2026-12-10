@@ -8,11 +8,25 @@ import test from "node:test"
 
 const repository = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..")
 const runs = path.join(repository, "tests/runs")
-const baseSource = path.join(
-  process.env.GUARD_TEST_CORE_SOURCE ?? path.join(repository, "tests/source"),
+const configuredCore = process.env.GUARD_TEST_CORE_SOURCE
+const upstreamCore = path.join(
+  configuredCore ?? path.join(repository, "tests/source"),
   "lib/plugins/plugin.js",
 )
 const manifestFile = path.join(repository, "tests/core-manifest.json")
+const hasUpstreamCore =
+  process.env.GUARD_TEST_CONTEXT_SYNTHETIC !== "1" &&
+  (configuredCore !== undefined || (fs.existsSync(upstreamCore) && fs.existsSync(manifestFile)))
+const baseSource = hasUpstreamCore
+  ? upstreamCore
+  : fileURLToPath(new URL("./helpers/native-context-core.mjs", import.meta.url))
+if (!hasUpstreamCore)
+  test(
+    "upstream core context compatibility (Guard protocol covered with synthetic fixture below)",
+    {
+      skip: "pinned upstream source and manifest not supplied",
+    },
+  )
 const classId = "index.js#Conversation"
 const otherClassId = "index.js#Other"
 const displayName = "Same conversation display name"
@@ -65,9 +79,15 @@ function write(root, name, content) {
   fs.writeFileSync(file, content)
 }
 
-async function fixture(t) {
+function readBaseSource() {
   const bytes = fs.readFileSync(baseSource)
-  assert.equal(hash(bytes), JSON.parse(fs.readFileSync(manifestFile))["lib/plugins/plugin.js"])
+  if (hasUpstreamCore)
+    assert.equal(hash(bytes), JSON.parse(fs.readFileSync(manifestFile))["lib/plugins/plugin.js"])
+  return bytes
+}
+
+async function fixture(t) {
+  const bytes = readBaseSource()
   fs.mkdirSync(runs, { recursive: true })
   const root = fs.mkdtempSync(path.join(runs, "native-context-"))
   write(root, "package.json", JSON.stringify({ type: "module" }))
@@ -362,11 +382,7 @@ test(
   "identical display names in separate processes never share host or guest context state",
   { timeout: 15000 },
   async t => {
-    const baseBytes = fs.readFileSync(baseSource)
-    assert.equal(
-      hash(baseBytes),
-      JSON.parse(fs.readFileSync(manifestFile))["lib/plugins/plugin.js"],
-    )
+    readBaseSource()
     const { default: CorePlugin } = await import(pathToFileURL(baseSource).href)
     const host = new CorePlugin({ name: displayName })
     host.e = event("host-only-event")

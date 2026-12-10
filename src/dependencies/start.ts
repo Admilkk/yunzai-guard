@@ -6,7 +6,7 @@ import { M } from "../shared/messages.js"
 
 /** 普通显式入口保留前台监督，通过 IPC 请求私有 Node 宿主正常退出。 */
 export async function usePreparedNode(): Promise<boolean> {
-  if (process.platform !== "win32" || nodeReady(process.execPath)) return false
+  if (process.platform !== "win32" || nodeReady(process.execPath, process.arch)) return false
   if (hasPm2Environment() || process.connected) throw new Error(M.dependencies.managerNode)
   const repository = fileURLToPath(new URL("../../", import.meta.url))
   console.info(M.dependencies.preparingNode)
