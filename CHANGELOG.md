@@ -2,6 +2,19 @@
 
 本项目遵循[语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [1.7.0](https://github.com/Admilkk/yunzai-guard/compare/v1.6.2...v1.7.0) (2026-12-10)
+
+
+### ✨ 新功能
+
+* **sandbox:** 增加 Windows 和 Linux 工作进程出站规则 ([fe46665](https://github.com/Admilkk/yunzai-guard/commit/fe4666556dd82b4e40ea0cbda23559096ea0e7de))
+* 支持arm ([b93c589](https://github.com/Admilkk/yunzai-guard/commit/b93c58913d0f72c3aabe05dc9bf768f51536de5c))
+
+
+### 🐛 问题修复
+
+* 修复 P1 和 P2 安全审查问题 ([18f567e](https://github.com/Admilkk/yunzai-guard/commit/18f567eb67351696a6e30348b1cf8c9e2633eb5f))
+
 ## [1.6.2](https://github.com/Admilkk/yunzai-guard/compare/v1.6.1...v1.6.2) (2026-11-05)
 
 
