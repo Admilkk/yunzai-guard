@@ -1,6 +1,6 @@
 export const settingHelp = {
     "monitor.files": {
-        description: "记录插件经 fs 路径入口的文件操作；读取量通常较大，可按需开启。原生扩展内部的文件访问不在此范围。",
+        description: "控制插件经 fs 路径入口的普通审计。显式拒绝和重启规则在各档位都执行。原生扩展内部的文件访问不在此范围。",
         default: "仅修改。",
     },
     "protect.enabled": {
@@ -90,8 +90,8 @@ export const settingHelp = {
         default: "兼容托管。",
     },
     "sandbox.network": {
-        description: "整个业务进程的网络权限，仅用于系统沙箱。",
-        default: "禁止网络。",
+        description: "整个业务进程的网络权限，仅用于系统沙箱。Linux 中，挂载范围内的本地 Unix 套接字仍受文件和服务权限控制。",
+        default: "隔离宿主及外部 IP 网络。",
     },
     "sandbox.writablePaths": {
         description: "系统沙箱允许写入的项目相对目录。",
@@ -214,6 +214,10 @@ export const settingHelp = {
     "monitor.process": {
         description: "宿主定期从进程外读取业务进程树的读写字节与 TCP 连接，覆盖原生扩展；新的外部连接写入审计。只观察，不拦截。",
         default: "开启。Linux 每 10 秒，Windows 每 30 秒。",
+    },
+    "monitor.nativeNetwork": {
+        description: "Windows 下读取系统已有的防火墙出站审计，用于查看工作进程的连接和系统判定。启用前需配置系统审计和日志读取权限。",
+        default: "关闭。",
     },
     "update.check": {
         description: "定期读取公开发布信息，发现新版本后提示。只检查，不会自动安装。",

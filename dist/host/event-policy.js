@@ -29,6 +29,9 @@ export function authorizeHostEvent(settings, input) {
         operation: values.operation,
         target: values.target,
     };
+    // 系统网络事件只允许宿主采集器产生。
+    if (event.operation === "connection.os-policy")
+        return undefined;
     for (const key of ["plugin", "timestamp"])
         if (typeof values[key] === "string" && values[key].length <= 4096)
             Reflect.set(event, key, values[key]);
@@ -38,7 +41,12 @@ export function authorizeHostEvent(settings, input) {
             if (descriptor.enumerable && "value" in descriptor)
                 event.details[key] = descriptor.value;
     }
-    let decision = hostDecision(settings, event);
+    const { targetUnverified, ...hostPolicy } = hostDecision(settings, event);
+    if (event.details)
+        delete event.details.hostPolicy;
+    if (targetUnverified)
+        event.details = { ...event.details, hostPolicy: "target-redacted" };
+    let decision = hostPolicy;
     if (event.kind === "plugin-sandbox") {
         const native = settings.pluginSandbox.native.plugins.find(plugin => plugin.enabled && plugin.id === event.plugin);
         if (native &&

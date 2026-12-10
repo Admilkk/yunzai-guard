@@ -1,4 +1,6 @@
 import type { GuardAction, GuardRule } from "../shared/types.js";
+/** 返回整进程沙箱可写路径的比较键，拒绝保留目录与不明确的路径分量。 */
+export declare function sandboxWritablePathKey(value: string, platform?: NodeJS.Platform): string;
 /** 校验值为普通对象，否则抛出带位置的配置错误。 */
 export declare function object(value: unknown, location: string): Record<string, unknown>;
 /** 拒绝不在允许列表中的配置键。 */

@@ -12,7 +12,7 @@ function logLine(message) {
     }
     catch {
         // 控制台句柄不可写（例如 detached 子进程继承了失效的 ConPTY）时忽略，
-        // 面板仍可通过 HTTP 访问，验证码会同时落盘。
+        // 面板仍可通过 HTTP 访问，验证码通过宿主状态文件交付。
     }
 }
 /** 读取插件版本号。 */

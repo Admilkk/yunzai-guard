@@ -28,12 +28,11 @@ const managedItems = [
 export function assetName(version, platform = process.platform, arch = process.arch) {
     if (platform === "darwin")
         return `yunzai-guard-v${version}-macos.tar.gz`;
-    if (arch !== "x64")
-        return undefined;
-    if (platform === "win32")
-        return `yunzai-guard-v${version}-win-x64.zip`;
-    if (platform === "linux")
-        return `yunzai-guard-v${version}-linux-x64.tar.gz`;
+    if (platform === "linux" && (arch === "x64" || arch === "arm64"))
+        return `yunzai-guard-v${version}-linux-${arch}.tar.gz`;
+    // Windows 的身份核验仍仅批准 x64；不向 ARM 安装 x64 运行时。
+    if (platform === "win32" && (arch === "x64" || arch === "arm64"))
+        return `yunzai-guard-v${version}-win-${arch}.zip`;
     return undefined;
 }
 /** 解析 SHA256SUMS.txt 中指定文件的摘要。 */

@@ -59,7 +59,7 @@ export declare class PanelAuth {
     /** 接收上一个控制台交来的内存会话，格式不符的条目直接忽略。 */
     importVolatile(entries: unknown): void;
     /** 生成一次性登录验证码，已有有效验证码时拒绝。 */
-    requestCode(): string;
+    requestCode(deliver?: (code: string) => void): string;
     /**
      * 生成一次性登录链接令牌：5 分钟有效、仅能使用一次；新链接会使旧链接失效，
      * 冷却期内重复请求直接拒绝，避免被反复触发刷屏。
@@ -68,6 +68,8 @@ export declare class PanelAuth {
         token: string;
         ttlSeconds: number;
     };
+    /** 清除尚未兑换的聊天登录凭据。 */
+    revokeLink(): void;
     /** 校验登录链接令牌并签发会话；成功后立即作废。 */
     checkLink(input: unknown, address: string, options?: SessionOptions): string;
     /** 校验登录验证码并签发会话，失败次数超限时暂时封禁来源。 */

@@ -17,6 +17,7 @@ import { compareAudit } from "./compare.js";
 import { M } from "../shared/messages.js";
 import { field, notice } from "../shared/notice.js";
 import { sha256 } from "../shared/hash.js";
+import { writeTextFile } from "../shared/files.js";
 import { parseSettingsText } from "../config/settings-file.js";
 import { applySettingsOperation, listSettingsOperations, previewSettingsOperation, settingsPreviewMatches, } from "./settings-history.js";
 const maxBodyBytes = 1024 * 1024;
@@ -234,8 +235,6 @@ export class GuardPanel {
     loginLink() {
         if (!this.#server)
             throw new PanelError(503, M.web.linkPanelOff);
-        if (!this.#settings.chatLogin)
-            throw new PanelError(403, M.web.linkDisabled);
         const { token, ttlSeconds } = this.#auth.issueLink();
         const bases = this.#settings.publicUrl
             ? [this.#settings.publicUrl.replace(/\/*$/, "/")]
@@ -289,6 +288,7 @@ export class GuardPanel {
             server.closeIdleConnections();
             setTimeout(() => server.closeAllConnections(), 1000).unref();
         });
+        this.#clearCodeFile();
     }
     /** 监听端口，被占用时按次数重试。 */
     #listen(server, host, port, retries) {
@@ -441,8 +441,7 @@ export class GuardPanel {
             });
         if (route === "POST /api/login/code/request") {
             this.#limitCodeRequests(clientAddress(request, this.#settings.trustProxy));
-            const code = this.#auth.requestCode();
-            this.#printCode(code);
+            this.#auth.requestCode(code => writeTextFile(this.#codeFile(), `${code}\n`));
             return sendJson(response, 200, { ok: true });
         }
         if (route === "POST /api/login/link") {
@@ -828,6 +827,8 @@ export class GuardPanel {
                 throw new PanelError(400, error.message);
             }
             this.#settings = next;
+            if (!next.chatLogin)
+                this.#auth.revokeLink();
             return sendJson(response, 200, { ok: true, restartRequired: this.#panelRestartRequired() });
         }
         return sendJson(response, 404, { error: M.web.notFound });
@@ -969,22 +970,6 @@ export class GuardPanel {
                 return response.end();
             write(": ping\n\n");
         }, 15000);
-    }
-    /** 在终端打印验证码，并写入状态目录文件。 */
-    #printCode(code) {
-        try {
-            fs.writeFileSync(this.#codeFile(), `${code}\n`, { mode: 0o600 });
-        }
-        catch {
-            // 落盘失败时仍尝试输出到控制台。
-        }
-        const line = "#".repeat(58);
-        this.#log(line);
-        this.#log(M.web.codeTitle);
-        this.#log(M.web.codeValue(code));
-        this.#log(M.web.codeTtl);
-        this.#log(M.web.codeWarn);
-        this.#log(line);
     }
 }
 //# sourceMappingURL=server.js.map

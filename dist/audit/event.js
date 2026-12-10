@@ -1,4 +1,5 @@
 import { types } from "node:util";
+import { isShellCommandEvent } from "../config/policy.js";
 import { parseAuditSourceCounters } from "./protocol.js";
 /** 取有界的普通对象副本，非对象返回 undefined。 */
 function data(value) {
@@ -13,6 +14,19 @@ function data(value) {
         if (descriptor.enumerable && "value" in descriptor)
             result[key] = descriptor.value;
     return result;
+}
+/** 读取进程上报的分类丢失计数。 */
+export function auditOverflowDetails(value) {
+    const details = data(value);
+    const dropped = details?.dropped;
+    const kind = details?.kind;
+    if (typeof dropped === "number" &&
+        Number.isSafeInteger(dropped) &&
+        dropped > 0 &&
+        typeof kind === "string" &&
+        /^[\w.-]{1,64}$/.test(kind))
+        return { dropped, kind };
+    return undefined;
 }
 /** 校验并复制 Worker 传输统计。 */
 function workerTransport(value) {
@@ -106,6 +120,26 @@ export function sanitizeAuditEvent(value, redact) {
         result.runtime = known;
     }
     const facts = {};
+    if (source.kind === "process" &&
+        typeof source.operation === "string" &&
+        isShellCommandEvent({ kind: source.kind, operation: source.operation }) &&
+        details?.hostPolicy === "target-redacted")
+        facts.hostPolicy = "target-redacted";
+    if (source.kind === "coverage" && source.operation === "audit-overflow") {
+        const overflow = auditOverflowDetails(details);
+        if (overflow)
+            Object.assign(facts, overflow, { counterProvenance: "worker-reported" });
+    }
+    else if (details &&
+        Number.isSafeInteger(details.repeated) &&
+        Number(details.repeated) > 0 &&
+        Number.isSafeInteger(details.windowMs) &&
+        Number(details.windowMs) > 0 &&
+        Number(details.windowMs) <= 60000) {
+        facts.repeated = details.repeated;
+        facts.windowMs = details.windowMs;
+        facts.counterProvenance = "worker-reported";
+    }
     // 仅保留能收紧默认策略的布尔证据，脚本参数与正文仍不落盘。
     if (source.kind === "process" && details?.scriptExecution === true)
         facts.scriptExecution = true;
@@ -220,4 +254,4 @@ export function sanitizeAuditEvent(value, redact) {
 //# sourceMappingURL=event.js.map
 // Guard 自有导出登记。
 import { registerModule as __guardRegisterExports } from "../protect/objects.js"
-__guardRegisterExports("audit/event.ts", { sanitizeAuditEvent })
+__guardRegisterExports("audit/event.ts", { auditOverflowDetails, sanitizeAuditEvent })

@@ -1,0 +1,37 @@
+{
+  "schemaVersion": 1,
+  "platform": "linux",
+  "architecture": "arm64",
+  "version": "0.12.0",
+  "format": "elf-static",
+  "file": "bin/linux-arm64/bwrap",
+  "bytes": 2112592,
+  "sha256": "64e42626ea15ce777b7a26b733f4b57859aedc517fe6e85afa5849d49c96202d",
+  "source": {
+    "file": "sources/bubblewrap-0.12.0.tar.xz",
+    "url": "https://github.com/containers/bubblewrap/releases/download/v0.12.0/bubblewrap-0.12.0.tar.xz",
+    "sha256": "9760d007363e3abba7c747489910f9f82d9fca53ba3bd3282e396fa3c97a3314"
+  },
+  "libcap": {
+    "version": "2.78-r0",
+    "staticSha256": "3fb44a4eba76372376b184ec153cc00e528e82e7d0ce69d01e0f95e8b77d00ca",
+    "headersSha256": "b9dd5ca2a572aa94fed4d3678101ea78a1d915fa9de045d7cc74dffb7bdcb6e5",
+    "distribution": "Alpine Linux v3.24 aarch64",
+    "signatureVerified": true,
+    "source": {
+      "file": "sources/libcap-2.78.tar.xz",
+      "sha256": "0d621e562fd932ccf67b9660fb018e468a683d7b827541df27813228c996bb11",
+      "url": "https://www.kernel.org/pub/linux/libs/security/linux-privs/libcap2/libcap-2.78.tar.xz"
+    },
+    "staticFile": "sources/libcap-static-2.78-r0-aarch64.apk",
+    "staticUrl": "https://dl-cdn.alpinelinux.org/alpine/v3.24/main/aarch64/libcap-static-2.78-r0.apk",
+    "signingKey": "sources/alpine-devel@lists.alpinelinux.org-616ae350.rsa.pub",
+    "signingKeySha256": "d11f6b21c61b4274e182eb888883a8ba8acdbf820dcc7a6d82a7d9fc2fd2836d"
+  },
+  "compiler": {
+    "name": "Zig",
+    "version": "0.16.0",
+    "target": "aarch64-linux-musl"
+  },
+  "noticeSha256": "b4a0fb74156c128ed7e0e26deade4724f7ddb9bd7fe1bae5a66f653248dbc0cf"
+}

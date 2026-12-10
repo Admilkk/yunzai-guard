@@ -97,7 +97,7 @@ export class Paths {
         arrayEach(roots, root => {
             const lexical = resolve(root);
             arrayPush(this.#roots, normalize(lexical));
-            arrayPush(this.#roots, normalize(this.#canonical(lexical)));
+            arrayPush(this.#roots, normalize(Paths.#canonical(lexical)));
         });
     }
     /** Node 也接受 Uint8Array 和 URL-like，检查与调用必须使用同一份路径。 */
@@ -134,7 +134,7 @@ export class Paths {
         return value;
     }
     /** 把路径解析为规范化的真实路径。 */
-    #canonical(value) {
+    static #canonical(value) {
         if (typeof value !== "string") {
             try {
                 return realpath(value);
@@ -162,7 +162,7 @@ export class Paths {
         }
     }
     /** 先解析每个已存在组件的链接，再处理 ..，不预先折叠物理路径。 */
-    #physical(value) {
+    static #physical(value) {
         const text = platform === "win32" ? windowsSeparators(value) : value;
         const root = parse(text).root;
         let cursor = root;
@@ -194,6 +194,29 @@ export class Paths {
         }
         return cursor;
     }
+    /** 返回请求路径和可解析的文件系统路径身份。 */
+    static identities(value) {
+        const text = typeof value === "string" ? value : decodeLoose(value);
+        const absolute = absoluteName(text);
+        const candidates = [
+            resolve(absolute),
+            Paths.#canonical(typeof value === "string" ? absolute : value),
+        ];
+        const physical = (value) => {
+            if (regexpTest(platform === "win32" ? /(?:^|[\\/])\.\.(?:[\\/]|$)/ : /(?:^|\/)\.\.(?:\/|$)/, value))
+                arrayPush(candidates, Paths.#physical(value));
+        };
+        physical(absolute);
+        if (platform === "win32") {
+            const alias = windowsAlias(absolute);
+            if (alias !== absolute) {
+                arrayPush(candidates, resolve(alias));
+                arrayPush(candidates, Paths.#canonical(alias));
+                physical(alias);
+            }
+        }
+        return candidates;
+    }
     /** 检查路径或 fd 是否落在受保护目录，必要时同时检查祖先目录。 */
     check(value, operation, ancestors = false) {
         if (typeof value === "number") {
@@ -202,30 +225,12 @@ export class Paths {
         }
         if (typeof value !== "string" && !isBytes(value))
             return;
-        const text = typeof value === "string" ? value : decodeLoose(value);
-        const absolute = absoluteName(text);
-        const lexical = resolve(absolute);
-        const candidates = [
-            normalize(lexical),
-            normalize(this.#canonical(typeof value === "string" ? absolute : value)),
-        ];
-        const physical = (value) => {
-            if (regexpTest(platform === "win32" ? /(?:^|[\\/])\.\.(?:[\\/]|$)/ : /(?:^|\/)\.\.(?:\/|$)/, value))
-                arrayPush(candidates, normalize(this.#physical(value)));
-        };
-        physical(absolute);
-        if (platform === "win32") {
-            const alias = windowsAlias(absolute);
-            if (alias !== absolute) {
-                arrayPush(candidates, normalize(resolve(alias)));
-                arrayPush(candidates, normalize(this.#canonical(alias)));
-                physical(alias);
-            }
-        }
-        arrayEach(this.#roots, root => {
-            arrayEach(candidates, candidate => {
-                if (within(root, candidate) || (ancestors && within(candidate, root)))
-                    this.#deny(operation, lexical);
+        const candidates = Paths.identities(value);
+        arrayEach(candidates, candidate => {
+            const identity = normalize(candidate);
+            arrayEach(this.#roots, root => {
+                if (within(root, identity) || (ancestors && within(identity, root)))
+                    this.#deny(operation, candidates[0]);
             });
         });
     }
@@ -238,7 +243,7 @@ export class Paths {
         try {
             const { dev, ino } = fstat(fd);
             mapSet(this.#fds, fd, {
-                name: this.#canonical(typeof value === "string" ? name : value),
+                name: Paths.#canonical(typeof value === "string" ? name : value),
                 dev,
                 ino,
             });

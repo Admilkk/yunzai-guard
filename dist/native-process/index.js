@@ -1,6 +1,7 @@
 import { ChildProcess } from "node:child_process";
 import { performance } from "node:perf_hooks";
 import { types } from "node:util";
+import { isWindowsNodeArch, windowsNodeProfiles } from "../shared/windows-node-profile.js";
 import { nativeIdentityLimits, NativeIdentityError } from "./protocol.js";
 import { fail, object, keys, integer, token, equal, remaining, profile, refusalCodes, parseNativeIdentity, } from "./validation.js";
 import { hashFile } from "./bundle.js";
@@ -310,6 +311,9 @@ export function createNativeIdentityAdapter(options = {}) {
         },
         /** 打开 PM2 父进程的 Inspector 会话。 */
         async openInspectorParent({ expectedParent, remainingBudgetMs }) {
+            // The ARM64 helper is lifecycle-only. Refuse before opening any Inspector session.
+            if (process.platform === "win32" && process.arch === "arm64")
+                fail("UNSUPPORTED_PLATFORM_OR_ARCH", "refused-before-action");
             const deadline = budgetDeadline(remainingBudgetMs), transport = new Transport(options, deadline);
             try {
                 if (expectedParent)
@@ -343,19 +347,32 @@ export function createNativeIdentityAdapter(options = {}) {
         },
     };
 }
-const qualifiedProbeImage = "d702daa815eabbff763c7d3808e235cf031cf2ca70211b56847bc72f51e240e5";
 let probeRuntimeQualified;
 /** 仅检查宿主是否符合条件，不打开、探测或向子进程发送信号。 */
 export function assertOriginalWindowsChildProbeRuntime() {
-    if (process.platform !== "win32" || process.arch !== "x64" || process.version !== "v24.22.1")
+    const arch = process.arch;
+    if (process.platform !== "win32" || !isWindowsNodeArch(arch))
         fail("UNSUPPORTED_NODE_PROFILE", "refused-before-action");
-    probeRuntimeQualified ??= hashFile(process.execPath) === qualifiedProbeImage;
-    if (!probeRuntimeQualified)
+    const qualified = windowsNodeProfiles[arch];
+    if (process.version !== `v${qualified.version}`)
+        fail("UNSUPPORTED_NODE_PROFILE", "refused-before-action");
+    const executable = process.execPath;
+    if (probeRuntimeQualified?.architecture !== arch ||
+        probeRuntimeQualified.executable !== executable)
+        probeRuntimeQualified = {
+            architecture: arch,
+            executable,
+            verified: hashFile(executable) === qualified.sha256,
+        };
+    if (!probeRuntimeQualified.verified)
         fail("UNSUPPORTED_NODE_PROFILE", "refused-before-action");
 }
 /** 受信 spawn 后立即同步调用，必须早于首次 await。 */
 export function createOriginalWindowsChildProbe(child) {
-    if (process.platform !== "win32" || process.arch !== "x64" || process.version !== "v24.22.1")
+    const arch = process.arch;
+    if (process.platform !== "win32" ||
+        !isWindowsNodeArch(arch) ||
+        process.version !== `v${windowsNodeProfiles[arch].version}`)
         fail("UNSUPPORTED_NODE_PROFILE", "refused-before-action");
     if (types.isProxy(child) || !(child instanceof ChildProcess))
         fail("IDENTITY_UNKNOWN");

@@ -4,6 +4,7 @@ import path from "node:path";
 import { execFile } from "node:child_process";
 import { monitorEventLoopDelay } from "node:perf_hooks";
 import { powershell } from "./platform.js";
+import { readWindowsTcpTable } from "./windows-tcp.js";
 const maxProcesses = 512;
 /** Linux 的 /proc 时钟频率与页大小；USER_HZ 固定为 100，常见页大小为 4KB。 */
 const clockTicks = 100;
@@ -161,7 +162,7 @@ function sampleLinux(root) {
     usage.remote = [...remote].sort();
     return usage;
 }
-/** Windows：一次 PowerShell 调用取得进程树、I/O 传输量与已建立的 TCP 连接。 */
+/** Windows：CIM 采样进程资源，系统 TCP 表以进程 ID 对照已建立连接。 */
 async function sampleWindows(root) {
     const script = [
         "$ErrorActionPreference='Stop'",
@@ -171,13 +172,21 @@ async function sampleWindows(root) {
         "$set=@{};$set[[int]$root]=$true",
         "do{$added=$false;foreach($p in $all){if($set.Count -ge 512){break};if($set.ContainsKey([int]$p.ParentProcessId) -and -not $set.ContainsKey([int]$p.ProcessId) -and $p.ProcessId -ne $p.ParentProcessId){$set[[int]$p.ProcessId]=$true;$added=$true}}}while($added)",
         "$tree=@($all|Where-Object {$set.ContainsKey([int]$_.ProcessId)})",
-        "$conn=@(Get-NetTCPConnection -State Established -ErrorAction SilentlyContinue|Where-Object {$set.ContainsKey([int]$_.OwningProcess)}|ForEach-Object {[string]$_.RemoteAddress+'|'+[string]$_.RemotePort})",
-        "[pscustomobject]@{processes=$tree.Count;read=[double](($tree|Measure-Object ReadTransferCount -Sum).Sum);write=[double](($tree|Measure-Object WriteTransferCount -Sum).Sum);rss=[double](($tree|Measure-Object WorkingSetSize -Sum).Sum);cpu=[double](($tree|Measure-Object KernelModeTime -Sum).Sum)+[double](($tree|Measure-Object UserModeTime -Sum).Sum);connections=$conn}|ConvertTo-Json -Compress",
+        "[pscustomobject]@{processes=$tree.Count;read=[double](($tree|Measure-Object ReadTransferCount -Sum).Sum);write=[double](($tree|Measure-Object WriteTransferCount -Sum).Sum);rss=[double](($tree|Measure-Object WorkingSetSize -Sum).Sum);cpu=[double](($tree|Measure-Object KernelModeTime -Sum).Sum)+[double](($tree|Measure-Object UserModeTime -Sum).Sum);pids=@($set.Keys)}|ConvertTo-Json -Compress",
     ].join(";");
-    const output = await powershell(script, 20000);
+    const [output, connections] = await Promise.all([
+        powershell(script, 20000),
+        readWindowsTcpTable(),
+    ]);
     const value = JSON.parse(output);
     if (!value)
         return undefined;
+    if (!Array.isArray(value.pids) ||
+        value.pids.length > maxProcesses ||
+        !value.pids.includes(root) ||
+        value.pids.some(pid => !Number.isSafeInteger(pid) || pid < 1 || pid > 0xffffffff))
+        throw new Error("Invalid Windows process ID snapshot");
+    const pids = new Set(value.pids);
     const usage = {
         sampledAt: Date.now(),
         processes: Number(value.processes) || 0,
@@ -189,20 +198,14 @@ async function sampleWindows(root) {
         // Win32_Process 的 CPU 时间单位为 100 纳秒。
         cpuSeconds: (Number(value.cpu) || 0) / 1e7,
     };
-    const list = Array.isArray(value.connections)
-        ? value.connections
-        : typeof value.connections === "string"
-            ? [value.connections]
-            : [];
     const remote = new Set();
-    for (const item of list) {
-        const [address, port] = String(item).split("|");
-        if (!address || !net.isIP(address) || !/^\d+$/.test(port ?? ""))
+    for (const row of connections) {
+        if (row.state !== "Established" || !pids.has(row.owner) || row.remotePort === 0)
             continue;
-        if (isLoopback(address))
+        if (isLoopback(row.remote))
             usage.loopback++;
         else if (remote.size < maxRemote)
-            remote.add(endpoint(address, Number(port)));
+            remote.add(endpoint(row.remote, row.remotePort));
     }
     usage.remote = [...remote].sort();
     return usage;

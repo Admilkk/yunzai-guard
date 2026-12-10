@@ -1,5 +1,5 @@
 import path from "node:path";
-import { action, boolean, keys, number, object, rule, string } from "./validation.js";
+import { action, boolean, keys, number, object, rule, sandboxWritablePathKey, string, } from "./validation.js";
 import { parsePluginSandbox } from "../plugin-sandbox/config.js";
 import { freezeData } from "../protect/objects.js";
 import { newWeakSet, weakSetAdd, weakSetHas } from "../protect/intrinsics.js";
@@ -8,6 +8,7 @@ import { parseAlerts, parseBaseline, parseSources } from "./extras.js";
 import { M } from "../shared/messages.js";
 import { parseSettingsSource, prepareSettingsFiles, readSettingsSource } from "./settings-file.js";
 import { parseWindow } from "../shared/update-window.js";
+import { parseEgressPolicy } from "./egress-policy.js";
 const parsedSettings = newWeakSet();
 const cloneData = globalThis.structuredClone;
 /** 只复制已校验配置；不在业务运行后重新依赖可变的解析入口。 */
@@ -49,27 +50,20 @@ export function parseSettings(value) {
     if (isolationMode !== "managed" && isolationMode !== "os-sandbox")
         throw new TypeError(M.config.isolationMode);
     const sandbox = object(source.sandbox === undefined ? {} : source.sandbox, "settings.sandbox");
-    keys(sandbox, ["network", "writablePaths", "bwrapPath"], "settings.sandbox");
+    keys(sandbox, ["network", "writablePaths", "bwrapPath", "egress"], "settings.sandbox");
     const network = sandbox.network === undefined ? "none" : sandbox.network;
     if (network !== "none" && network !== "host")
         throw new TypeError(M.config.network);
+    const egress = sandbox.egress === undefined ? undefined : parseEgressPolicy(sandbox.egress);
+    if (egress && (isolationMode !== "os-sandbox" || network !== "host"))
+        throw new TypeError("sandbox.egress 须与 os-sandbox 和 sandbox.network: host 一同使用");
     const writablePaths = sandbox.writablePaths === undefined
         ? ["data", "temp", "logs", "config/config"]
         : sandbox.writablePaths;
     if (!Array.isArray(writablePaths) || writablePaths.length > 32)
         throw new TypeError(M.config.writablePaths);
-    const writable = writablePaths.map((item, i) => {
-        const name = string(item, `settings.sandbox.writablePaths[${i}]`, 256);
-        if (!/^[\w.-]+(?:\/[\w.-]+)*$/.test(name) ||
-            name.split("/").some(part => part === "." || part === "..") ||
-            /^(?:lib|plugins|node_modules|\.git)(?:\/|$)/.test(name) ||
-            name === "config" ||
-            name === "data/yunzai-guard" ||
-            name.startsWith("data/yunzai-guard/"))
-            throw new TypeError(M.config.unsafeWritablePath(name));
-        return name;
-    });
-    if (new Set(writable).size !== writable.length)
+    const writable = writablePaths.map((item, i) => string(item, `settings.sandbox.writablePaths[${i}]`, 256));
+    if (new Set(writable.map(item => sandboxWritablePathKey(item))).size !== writable.length)
         throw new TypeError(M.config.writablePathsDuplicate);
     const bwrapPath = sandbox.bwrapPath === undefined
         ? undefined
@@ -94,7 +88,7 @@ export function parseSettings(value) {
     const log = object(source.log === undefined ? {} : source.log, "settings.log");
     keys(log, ["maxBytes", "maxDays"], "settings.log");
     const monitor = object(source.monitor === undefined ? {} : source.monitor, "settings.monitor");
-    keys(monitor, ["files", "process"], "settings.monitor");
+    keys(monitor, ["files", "process", "nativeNetwork"], "settings.monitor");
     const files = monitor.files ?? "write";
     if (files !== "off" && files !== "write" && files !== "all")
         throw new TypeError(M.config.monitorFiles);
@@ -132,7 +126,12 @@ export function parseSettings(value) {
         handshakeTimeout: number(source.handshakeTimeout, 5000, "settings.handshakeTimeout", 100, 120000),
         isolationMode,
         pluginSandbox,
-        sandbox: { network, writablePaths: writable, ...(bwrapPath ? { bwrapPath } : {}) },
+        sandbox: {
+            network,
+            writablePaths: writable,
+            ...(bwrapPath ? { bwrapPath } : {}),
+            ...(egress ? { egress } : {}),
+        },
         recovery: {
             maxRestarts: number(recovery.maxRestarts, 3, "settings.recovery.maxRestarts", 0, 100),
             windowMs: number(recovery.windowMs, 60000, "settings.recovery.windowMs", 1000, 86400000),
@@ -153,7 +152,11 @@ export function parseSettings(value) {
             maxDays: number(log.maxDays, 0, "settings.log.maxDays", 0, 3650),
         },
         rules: parsedRules,
-        monitor: { files, process: boolean(monitor.process, true, "settings.monitor.process") },
+        monitor: {
+            files,
+            process: boolean(monitor.process, true, "settings.monitor.process"),
+            nativeNetwork: boolean(monitor.nativeNetwork, false, "settings.monitor.nativeNetwork"),
+        },
         update: {
             check: boolean(update.check, true, "settings.update.check"),
             notify: boolean(update.notify, true, "settings.update.notify"),

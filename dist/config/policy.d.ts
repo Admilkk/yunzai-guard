@@ -2,7 +2,10 @@ import type { GuardAction, GuardEvent, GuardRule, GuardSettings } from "../share
 export interface PolicyDecision {
     action: GuardAction;
     ruleId?: string;
+    matchedTarget?: string;
 }
+/** Shell 命令的完整目标只在工作进程内参与匹配。 */
+export declare function isShellCommandEvent(event: Pick<GuardEvent, "kind" | "operation">): boolean;
 /** 仅 * 和 ? 具有特殊含义，模式不会转换为用户提供的正则表达式。 */
 export declare function matchGlob(pattern: string, value: string): boolean;
 /**
@@ -15,9 +18,9 @@ export declare function kindMatches(kind: GuardRule["kind"], eventKind: string):
 /** 未匹配业务规则的行为只审计，不因新进程或脚本类型自动拒绝。 */
 export declare function defaultPolicyDecision(_event: GuardEvent): PolicyDecision;
 /** 规则按顺序覆盖默认行为，首个匹配生效。 */
-export declare function decide(event: GuardEvent, rules: readonly GuardRule[]): PolicyDecision;
+export declare function decide(event: GuardEvent, rules: readonly GuardRule[], alternateTargets?: readonly string[]): PolicyDecision;
 /** 按配置规则评估事件，返回首条匹配规则的动作。 */
-export declare function evaluatePolicy(settings: GuardSettings, event: GuardEvent): PolicyDecision;
+export declare function evaluatePolicy(settings: GuardSettings, event: GuardEvent, alternateTargets?: readonly string[]): PolicyDecision;
 export declare class GuardDeniedError extends Error {
     readonly code = "GUARD_DENIED";
     readonly operation: string;

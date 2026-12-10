@@ -6,21 +6,20 @@ import { pipeline } from "node:stream/promises";
 import { Transform } from "node:stream";
 import { createDirectory, verifyFile } from "./files.js";
 import { M } from "../shared/messages.js";
-export const windowsNode = Object.freeze({
-    version: "24.22.1",
-    sha256: "d702daa815eabbff763c7d3808e235cf031cf2ca70211b56847bc72f51e240e5",
-    url: "https://nodejs.org/dist/v24.22.1/win-x64/node.exe",
-});
+import { isWindowsNodeArch, windowsNodeProfiles, } from "../shared/windows-node-profile.js";
+export const windowsNode = windowsNodeProfiles.x64;
+export { windowsNodeProfiles };
 const preparing = new Map();
-const folder = `node-v${windowsNode.version}-win-x64`;
 /** 返回 Guard 缓存目录中的固定 Node 路径。 */
-const cacheFile = (root) => path.join(root, ".cache/dependencies", `node-${windowsNode.version}-win-x64`, "node.exe");
+const cacheFile = (root, arch) => path.join(root, ".cache/dependencies", `node-${windowsNodeProfiles[arch].version}-win-${arch}`, "node.exe");
 /** 发布包随附的固定运行时，位于插件根目录 runtime/ 下。 */
-export const bundledNode = (root) => path.join(root, "runtime", folder, "node.exe");
+export const bundledNode = (root, arch = "x64") => path.join(root, "runtime", `node-v${windowsNodeProfiles[arch].version}-win-${arch}`, "node.exe");
 /** 只接受固定摘要，不执行下载内容来判断版本。 */
-export function nodeReady(file) {
+export function nodeReady(file, arch) {
+    if (!isWindowsNodeArch(arch))
+        return false;
     try {
-        verifyFile(fs.realpathSync(file), windowsNode.sha256);
+        verifyFile(fs.realpathSync(file), windowsNodeProfiles[arch].sha256);
         return true;
     }
     catch {
@@ -28,11 +27,12 @@ export function nodeReady(file) {
     }
 }
 /** 下载并按固定摘要核验；也供发布打包脚本写入随附运行时。 */
-export async function downloadNode(target) {
+export async function downloadNode(target, arch = "x64") {
+    const profile = windowsNodeProfiles[arch];
     const temporary = path.join(path.dirname(target), `download-${randomUUID()}.exe`);
     try {
         await new Promise((resolve, reject) => {
-            const request = https.get(windowsNode.url, { timeout: 120000 }, response => {
+            const request = https.get(profile.url, { timeout: 120000 }, response => {
                 if (response.statusCode !== 200) {
                     response.resume();
                     reject(new Error(M.dependencies.nodeHttp(response.statusCode)));
@@ -54,9 +54,9 @@ export async function downloadNode(target) {
             request.on("timeout", () => request.destroy(new Error(M.dependencies.nodeTimeout)));
             request.on("error", reject);
         });
-        verifyFile(temporary, windowsNode.sha256);
+        verifyFile(temporary, profile.sha256);
         fs.renameSync(temporary, target);
-        verifyFile(target, windowsNode.sha256);
+        verifyFile(target, profile.sha256);
     }
     finally {
         fs.rmSync(temporary, { force: true });
@@ -66,22 +66,24 @@ export async function downloadNode(target) {
 export async function prepareNode(root) {
     if (process.platform !== "win32")
         return process.execPath;
-    if (process.arch !== "x64")
+    const arch = process.arch;
+    if (!isWindowsNodeArch(arch))
         throw new Error(M.dependencies.nodeWindowsOnly);
-    if (nodeReady(process.execPath))
+    const profile = windowsNodeProfiles[arch];
+    if (nodeReady(process.execPath, arch))
         return process.execPath;
     const repository = fs.realpathSync(root);
-    const bundled = bundledNode(repository);
+    const bundled = bundledNode(repository, arch);
     if (fs.existsSync(bundled))
-        return verifyFile(bundled, windowsNode.sha256);
-    const target = cacheFile(repository);
+        return verifyFile(bundled, profile.sha256);
+    const target = cacheFile(repository, arch);
     if (fs.existsSync(target))
-        return verifyFile(target, windowsNode.sha256);
+        return verifyFile(target, profile.sha256);
     let pending = preparing.get(target);
     if (!pending) {
         pending = (async () => {
             createDirectory(path.dirname(target));
-            await downloadNode(target);
+            await downloadNode(target, arch);
             return target;
         })();
         preparing.set(target, pending);
@@ -92,4 +94,4 @@ export async function prepareNode(root) {
 //# sourceMappingURL=node.js.map
 // Guard 自有导出登记。
 import { registerModule as __guardRegisterExports } from "../protect/objects.js"
-__guardRegisterExports("dependencies/node.ts", { windowsNode, bundledNode, nodeReady, downloadNode, prepareNode })
+__guardRegisterExports("dependencies/node.ts", { windowsNode, windowsNodeProfiles, bundledNode, nodeReady, downloadNode, prepareNode })

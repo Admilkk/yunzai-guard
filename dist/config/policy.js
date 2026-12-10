@@ -1,3 +1,7 @@
+/** Shell 命令的完整目标只在工作进程内参与匹配。 */
+export function isShellCommandEvent(event) {
+    return event.kind === "process" && (event.operation === "exec" || event.operation === "execSync");
+}
 /** 仅 * 和 ? 具有特殊含义，模式不会转换为用户提供的正则表达式。 */
 export function matchGlob(pattern, value) {
     let patternAt = 0;
@@ -49,7 +53,7 @@ export function defaultPolicyDecision(_event) {
     return { action: "audit" };
 }
 /** 规则按顺序覆盖默认行为，首个匹配生效。 */
-export function decide(event, rules) {
+export function decide(event, rules, alternateTargets) {
     for (let index = 0; index < rules.length; index++) {
         const rule = rules[index];
         if (!kindMatches(rule.kind, event.kind))
@@ -58,15 +62,20 @@ export function decide(event, rules) {
             continue;
         if (rule.operation && !matchGlob(rule.operation, event.operation))
             continue;
-        if (rule.target && !matchGlob(rule.target, event.target))
-            continue;
-        return { action: rule.action, ruleId: rule.id };
+        if (!rule.target || matchGlob(rule.target, event.target))
+            return { action: rule.action, ruleId: rule.id };
+        if (alternateTargets)
+            for (let targetAt = 0; targetAt < alternateTargets.length; targetAt++) {
+                const matchedTarget = alternateTargets[targetAt];
+                if (matchGlob(rule.target, matchedTarget))
+                    return { action: rule.action, ruleId: rule.id, matchedTarget };
+            }
     }
     return defaultPolicyDecision(event);
 }
 /** 按配置规则评估事件，返回首条匹配规则的动作。 */
-export function evaluatePolicy(settings, event) {
-    return decide(event, settings.rules);
+export function evaluatePolicy(settings, event, alternateTargets) {
+    return decide(event, settings.rules, alternateTargets);
 }
 export class GuardDeniedError extends Error {
     code = "GUARD_DENIED";
@@ -83,4 +92,4 @@ export class GuardDeniedError extends Error {
 //# sourceMappingURL=policy.js.map
 // Guard 自有导出登记。
 import { registerModule as __guardRegisterExports } from "../protect/objects.js"
-__guardRegisterExports("config/policy.ts", { matchGlob, isExplicitKind, kindMatches, defaultPolicyDecision, decide, evaluatePolicy, GuardDeniedError })
+__guardRegisterExports("config/policy.ts", { isShellCommandEvent, matchGlob, isExplicitKind, kindMatches, defaultPolicyDecision, decide, evaluatePolicy, GuardDeniedError })

@@ -19,6 +19,10 @@ export interface WindowsSandboxLaunch {
     forwardOutput?: boolean;
     /** 插件会话独立的归属日志；省略时沿用项目单实例日志。 */
     sessionKey?: string;
+    /** 整进程沙箱禁止授权核心及插件源码目录。 */
+    wholeProject?: boolean;
+    /** 在工作进程启动前安装该 AppContainer 的出站策略。 */
+    egress?: import("../shared/types.js").EgressPolicy;
     /** 协调原 data/config/temp 精确目录授权的内部元数据。 */
     sharedWritablePaths?: string[];
     /** 已接受的来源摘要，复制到会话后须再次核验。 */

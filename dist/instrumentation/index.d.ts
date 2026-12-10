@@ -9,6 +9,8 @@ export interface InstrumentationDisposer {
     checkIntegrity: () => void;
     protect: (seal: (object: object, key: PropertyKey, value: unknown, label: string) => void) => void;
 }
+/** 统一调用与后代启动的插件归因。 */
+export declare function resolvePlugin(contextProvider?: ContextProvider): string;
 /**
  * 在 app.js 前安装，覆盖 JS 内置调用点及同步后的 ESM 绑定。
  * 原生代码、此前捕获的引用和外部程序不在此钩子的保护范围内。

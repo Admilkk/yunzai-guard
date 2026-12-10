@@ -180,10 +180,11 @@ export class PanelAuth {
         }
     }
     /** 生成一次性登录验证码，已有有效验证码时拒绝。 */
-    requestCode() {
+    requestCode(deliver) {
         if (this.#code && this.#code.expires > Date.now())
             throw new PanelError(429, M.web.codeActive);
         const value = randomCode(16);
+        deliver?.(value);
         this.#code = { hash: sha256(value), expires: Date.now() + codeTtlSeconds * 1000 };
         return value;
     }
@@ -192,6 +193,8 @@ export class PanelAuth {
      * 冷却期内重复请求直接拒绝，避免被反复触发刷屏。
      */
     issueLink() {
+        if (!this.#settings().chatLogin)
+            throw new PanelError(403, M.web.linkDisabled);
         const now = Date.now();
         if (this.#link && now - this.#link.issuedAt < linkCooldownMs)
             throw new PanelError(429, M.web.linkCooldown);
@@ -199,8 +202,14 @@ export class PanelAuth {
         this.#link = { hash: sha256(token), issuedAt: now, expires: now + linkTtlSeconds * 1000 };
         return { token, ttlSeconds: linkTtlSeconds };
     }
+    /** 清除尚未兑换的聊天登录凭据。 */
+    revokeLink() {
+        this.#link = undefined;
+    }
     /** 校验登录链接令牌并签发会话；成功后立即作废。 */
     checkLink(input, address, options = {}) {
+        if (!this.#settings().chatLogin)
+            throw new PanelError(403, M.web.linkDisabled);
         this.#ensureAllowed(address);
         const token = typeof input === "string" && linkPattern.test(input) ? input : "";
         const link = this.#link;

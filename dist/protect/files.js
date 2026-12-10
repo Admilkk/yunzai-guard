@@ -1,8 +1,9 @@
 import fs from "node:fs";
 import promises from "node:fs/promises";
 import path from "node:path";
+import { types } from "node:util";
 import { Paths } from "./paths.js";
-import { apply, objectPrototype as getPrototype, objectDescriptor as descriptor, objectSymbols as ownSymbols, objectDefine as define, newWeakMap, weakMapHas, weakMapGet, weakMapSet, weakMapDelete, newWeakSet, weakSetHas, weakSetAdd, arrayIncludes, arrayEach, promiseReject, promiseResolve, promiseThen, stringSlice, stringStartsWith, stringIndexOf, } from "./intrinsics.js";
+import { apply, objectPrototype as getPrototype, objectDescriptor as descriptor, objectSymbols as ownSymbols, objectDefine as define, newWeakMap, weakMapHas, weakMapGet, weakMapSet, weakMapDelete, newWeakSet, weakSetHas, weakSetAdd, arrayIncludes, arrayIsArray, arrayEach, promiseReject, promiseResolve, promiseThen, stringSlice, stringStartsWith, stringIndexOf, } from "./intrinsics.js";
 const next = queueMicrotask;
 const rawStream = fs.createWriteStream;
 const rawReadStream = fs.createReadStream;
@@ -16,6 +17,7 @@ const fromBuffer = Buffer.from.bind(Buffer);
 const bufferSubarray = Buffer.prototype.subarray;
 const bufferEquals = Buffer.prototype.equals;
 const flags = fs.constants;
+const isPromise = types.isPromise;
 const writableFlags = flags.O_WRONLY | flags.O_RDWR | flags.O_APPEND | flags.O_CREAT | flags.O_TRUNC;
 /** 判断打开标志是否包含写入。 */
 function writes(value) {
@@ -144,6 +146,35 @@ export function installFileGuard(options) {
     function file(args, index, operation, ancestors = false) {
         args[index] = snapshot(args[index], operation);
         check(args[index], operation, ancestors);
+    }
+    /** 让 Node 在递归过程中逐项执行保护检查，再复制该条目。 */
+    function guardCopyEntries(args, mode) {
+        if (mode === "callback" && typeof args[2] === "function") {
+            args[3] = args[2];
+            args[2] = undefined;
+        }
+        const original = args[2];
+        if (original !== undefined &&
+            (original === null || typeof original !== "object" || arrayIsArray(original)))
+            return; // 保留 Node 对无效选项的报错。
+        const options = { ...original };
+        args[2] = options;
+        const filter = options.filter;
+        if (filter !== undefined && typeof filter !== "function")
+            return;
+        const checkEntry = (source, destination, selected) => {
+            if (selected) {
+                checkRead(source, "fs.cp", true);
+                check(destination, "fs.cp", true);
+            }
+            return selected;
+        };
+        options.filter = (source, destination) => {
+            const selected = filter === undefined ? true : apply(filter, undefined, [source, destination]);
+            if (mode === "sync")
+                return isPromise(selected) ? selected : checkEntry(source, destination, selected);
+            return promiseThen(promiseResolve(selected), value => checkEntry(source, destination, value));
+        };
     }
     /** 把 FileHandle 绑定到其 fd，并禁止之后改写 fd。 */
     function bindHandle(value, getter) {
@@ -319,6 +350,8 @@ export function installFileGuard(options) {
                     secrets.check(target, "fs.symlink", true);
                 }
                 observe(`fs.${name}`, args[1], true, args[0]);
+                if (name === "cp")
+                    guardCopyEntries(args, mode);
             }, mode);
     }
     for (const [container, key, mode] of [

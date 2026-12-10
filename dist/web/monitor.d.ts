@@ -120,6 +120,7 @@ export declare function pluginMonitor(root: string, settings: GuardSettings, sna
         conditional: boolean;
         action: GuardAction;
         ruleId?: string;
+        matchedTarget?: string;
         id: string;
         label: string;
         sample: {

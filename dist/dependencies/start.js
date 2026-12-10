@@ -5,7 +5,7 @@ import { nodeReady, prepareNode } from "./node.js";
 import { M } from "../shared/messages.js";
 /** 普通显式入口保留前台监督，通过 IPC 请求私有 Node 宿主正常退出。 */
 export async function usePreparedNode() {
-    if (process.platform !== "win32" || nodeReady(process.execPath))
+    if (process.platform !== "win32" || nodeReady(process.execPath, process.arch))
         return false;
     if (hasPm2Environment() || process.connected)
         throw new Error(M.dependencies.managerNode);

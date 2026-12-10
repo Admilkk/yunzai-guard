@@ -8,7 +8,8 @@
     "native_json.h": "8b530b2ed95c722d7b6517cc66460daa49603c30d6e90921771e7382a9efaf6a",
     "native_sha256.h": "3cf7c4850c9e8ddd37e843ab1119a028bc688a560e7677083e73f03d1d977fef",
     "protocol.md": "07c9355e0548cd893c8be7fe8388646d250255c29889ec6d07e3caaba6d0bb61",
-    "NOTICE.txt": "eb6b2c5680572e18c4559658f03ca28588a654804fa026eefd9848ab5763ad9a"
+    "NOTICE.txt": "eb6b2c5680572e18c4559658f03ca28588a654804fa026eefd9848ab5763ad9a",
+    "WindowsLifecycle.cs": "b8ec243f3f99b76770d93841d9498a827e04460f83efc6c0ee1c15638aa05772"
   },
   "artifacts": [
     {
@@ -26,6 +27,14 @@
       "sha256": "f2eff8d1b45cb036ca6a857023aa21b9416339277b6243d48662ce6afba56b29",
       "bytes": 1438760,
       "format": "elf-static"
+    },
+    {
+      "platform": "win32",
+      "architecture": "arm64",
+      "file": "bin/win32-arm64/process-identity.exe",
+      "sha256": "251b1fb0f738d44f108cdfdbb0590d91f05ffbcc38f9b247bd73b1444b12f836",
+      "bytes": 20480,
+      "format": "pe-framework"
     }
   ],
   "builds": [
@@ -92,6 +101,51 @@
       },
       "output": "bin/linux-x64/process-identity",
       "outputSha256": "f2eff8d1b45cb036ca6a857023aa21b9416339277b6243d48662ce6afba56b29"
+    },
+    {
+      "executable": "dotnet.exe",
+      "executableSha256": "a399333d6f2e8c9a702542d478e60853a009b32d936e95b0ca0306f0ae97ccf3",
+      "args": [
+        "<roslyn>/csc.dll",
+        "/nologo",
+        "/noconfig",
+        "/nostdlib+",
+        "/optimize+",
+        "/deterministic+",
+        "/platform:arm64",
+        "/target:exe",
+        "/pathmap:<build>/bundle=<bundle>",
+        "/out:<build>/bundle/bin/win32-arm64/process-identity.exe",
+        "/reference:<net481-reference>/mscorlib.dll",
+        "/reference:<net481-reference>/System.dll",
+        "/reference:<net481-reference>/System.Core.dll",
+        "/reference:<net481-reference>/System.Management.dll",
+        "/reference:<net481-reference>/System.Web.Extensions.dll",
+        "<build>/bundle/WindowsLifecycle.cs"
+      ],
+      "nativeExitCode": 0,
+      "nativeSignal": null,
+      "error": null,
+      "elapsedMs": 735,
+      "roslynSha256": "cd8d5d7aa45d51da8209e94614125ccf1f8360e2faa05cf9184b3c645f9b4f6d",
+      "referenceSha256": {
+        "mscorlib.dll": "f0f889a9c4ff75df54a69184d0a871514f89b75a4cf5d1bebbce9e0d4ae70fe8",
+        "System.dll": "82dfc976cc0c81c7520006c819c4d1e4e643a0386005aeb3d3efad18afea0faa",
+        "System.Core.dll": "c382b36ef8eb5d4f372274ae1ba051bb36f5bc18728cbc6501cb3795bc2e510f",
+        "System.Management.dll": "47acdeddaae62bc5737a5ab0921ed36cfb9380a2db49fd80852c50051afd4977",
+        "System.Web.Extensions.dll": "a8c2a8cd84f7d16360b14ab7afd2cc1e237e679db698ff0cd67d624a96edfb7b"
+      },
+      "sourceSha256": {
+        "WindowsIdentity.cs": "9f73ede23f4ad9667cfaf9d31c323cc4f8166368b31f3e4078c3f65d18debb6f",
+        "WindowsLifecycle.cs": "b8ec243f3f99b76770d93841d9498a827e04460f83efc6c0ee1c15638aa05772",
+        "linux_identity.c": "bc16db5ca48f60e2cdc44be69b6e680f97cb0e76fe6c950fbfbea1d4393ee59d",
+        "native_json.h": "8b530b2ed95c722d7b6517cc66460daa49603c30d6e90921771e7382a9efaf6a",
+        "native_sha256.h": "3cf7c4850c9e8ddd37e843ab1119a028bc688a560e7677083e73f03d1d977fef",
+        "protocol.md": "07c9355e0548cd893c8be7fe8388646d250255c29889ec6d07e3caaba6d0bb61",
+        "NOTICE.txt": "eb6b2c5680572e18c4559658f03ca28588a654804fa026eefd9848ab5763ad9a"
+      },
+      "output": "bin/win32-arm64/process-identity.exe",
+      "outputSha256": "251b1fb0f738d44f108cdfdbb0590d91f05ffbcc38f9b247bd73b1444b12f836"
     }
   ]
 }

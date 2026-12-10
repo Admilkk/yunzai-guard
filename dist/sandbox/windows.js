@@ -14,6 +14,7 @@ import { writeControl, forwardOutput, disposeProcess } from "./windows/transport
 import { within } from "../protect/paths.js";
 import { M } from "../shared/messages.js";
 import { sha256 } from "../shared/hash.js";
+import { sandboxWritablePathKey } from "../config/validation.js";
 const path = Object.freeze({ ...nodePath });
 const createDirectory = fs.mkdirSync.bind(fs);
 const createTemporary = fs.mkdtempSync.bind(fs);
@@ -100,6 +101,7 @@ export const windowsSandboxSourceNames = Object.freeze([
     "GuardSharedLabels.cs",
     "GuardDeniedDirectories.cs",
     "CanonicalMetadata.cs",
+    "GuardNetworkPolicy.cs",
 ]);
 /** 列出 Windows 沙箱辅助程序的构建输入及其摘要。 */
 function windowsSandboxBuildInputs(repository) {
@@ -237,10 +239,48 @@ export function compileWindowsSandbox() {
 }
 /** 仅重放当前 broker 会话创建的所有者私有日志，不清理其他会话。 */
 export async function cleanupWindowsSandbox(helper, session) {
-    privateSession(session);
-    const journal = path.join(session, "journal.json");
+    const directory = privateSession(session);
+    const identity = () => {
+        try {
+            const item = entryStat(directory, { bigint: true });
+            if ((item.mode & 61440n) !== 16384n || item.ino === 0n)
+                throw new Error(M.sandbox.sessionChanged);
+            return { dev: item.dev, ino: item.ino };
+        }
+        catch (error) {
+            if (error.code === "ENOENT")
+                return undefined;
+            throw error;
+        }
+    };
+    const original = identity();
+    const sameDirectory = () => {
+        privateSession(directory);
+        const current = identity();
+        if (!current && !original)
+            return false;
+        if (!original || !current || current.dev !== original.dev || current.ino !== original.ino)
+            throw new Error(M.sandbox.sessionChanged);
+        return true;
+    };
+    const journal = path.join(directory, "journal.json");
+    const journalPresent = () => {
+        try {
+            entryStat(journal);
+            return true;
+        }
+        catch (error) {
+            if (error.code === "ENOENT")
+                return false;
+            throw error;
+        }
+    };
     let error = "";
-    for (let attempt = 0; attempt < 10 && exists(journal); attempt++) {
+    for (let attempt = 0; attempt < 10; attempt++) {
+        if (!sameDirectory())
+            return;
+        if (!journalPresent())
+            break;
         const result = spawnSync(helper, ["--cleanup", journal], {
             windowsHide: true,
             encoding: "utf8",
@@ -251,9 +291,23 @@ export async function cleanupWindowsSandbox(helper, session) {
         error = `${result.stdout}${result.stderr}`;
         await new Promise(resolve => setTimeout(resolve, 100));
     }
-    if (exists(journal))
-        throw new Error(M.sandbox.cleanupJournal(journal, error));
-    fs.rmSync(session, { recursive: true, force: true });
+    // Even after the broker exits, Windows may briefly retain a handle on the private tree.
+    // Revalidate the original directory and proven absence of a recovery journal every time.
+    for (let retry = 0;; retry++) {
+        if (!sameDirectory())
+            return;
+        if (journalPresent())
+            throw new Error(M.sandbox.cleanupJournal(journal, error));
+        try {
+            fs.rmSync(directory, { recursive: true, force: true });
+            return;
+        }
+        catch (failure) {
+            if (failure.code !== "EPERM" || retry >= 5)
+                throw failure;
+        }
+        await new Promise(resolve => setTimeout(resolve, 100 * (retry + 1)));
+    }
 }
 /** ChildProcess 指原生 broker；sandboxPid 是 broker 核验的实际 Yunzai PID。 */
 export function spawnWindowsSandbox(projectRoot, settings, options) {
@@ -274,6 +328,8 @@ export function spawnWindowsSandbox(projectRoot, settings, options) {
         throw new Error(M.sandbox.writableDir);
     const statePath = path.join(root, "data/yunzai-guard");
     const writablePaths = (settings.sandbox?.writablePaths ?? ["data", "temp", "logs", "config/config"]).map(item => {
+        if (options.wholeProject)
+            sandboxWritablePathKey(item, "win32");
         const directory = path.resolve(root, item);
         if (!within(root, directory) ||
             directory === root ||
@@ -299,7 +355,12 @@ export function spawnWindowsSandbox(projectRoot, settings, options) {
         writeOwned(executable, executableBytes);
         if (sha256(fs.readFileSync(executable)) !== sourceDigest)
             throw new Error(M.sandbox.executableDigest);
-        const writable = writablePaths.map(safeDirectory);
+        const writable = writablePaths.map(directory => {
+            const safe = safeDirectory(directory);
+            if (options.wholeProject)
+                sandboxWritablePathKey(path.relative(root, realpath(safe)).split(path.sep).join("/"), "win32");
+            return safe;
+        });
         const reads = [runtime];
         if ((options.additionalDeniedPaths?.length ?? 0) > 16)
             throw new Error(M.sandbox.denyLimit);
@@ -390,6 +451,13 @@ export function spawnWindowsSandbox(projectRoot, settings, options) {
             "--network",
             settings.sandbox?.network ?? "none",
         ];
+        if (options.egress) {
+            if (!options.wholeProject || settings.sandbox?.network !== "host")
+                throw new Error("Windows 出站规则需要启用整进程沙箱和 host 网络");
+            const policyFile = path.join(session, "egress.json");
+            writeOwned(policyFile, stringify(options.egress));
+            args.push("--egress-policy", policyFile);
+        }
         if (options.canonicalMetadataProtocol === 1)
             args.push("--canonical-metadata", "1");
         if (runtimeManifest) {
@@ -582,6 +650,8 @@ export function spawnWindowsSandbox(projectRoot, settings, options) {
                 if (frame.type === "ready") {
                     if (!Number.isSafeInteger(frame.pid) || frame.appContainer !== true)
                         throw new Error(M.sandbox.identity);
+                    if (options.egress && frame.egressPolicy !== true)
+                        throw new Error("Windows 出站规则未确认安装");
                     child.sandboxPid = Number(frame.pid);
                     canonical.record("ready", frame.canonicalMetadata);
                     child.emit("sandbox-ready", frame);

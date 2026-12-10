@@ -1,8 +1,20 @@
 import net from "node:net";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, urlToHttpOptions } from "node:url";
+import dgram from "node:dgram";
 import { stripGuardExecArgv } from "../runtime/launch.js";
 const rawURL = URL;
-const requestClass = globalThis.Request;
+const assign = Object.assign;
+const create = Object.create;
+const string = String;
+const number = Number;
+const own = Object.hasOwn;
+const isInteger = Number.isInteger;
+const datagramPeer = dgram.Socket.prototype.remoteAddress;
+const apply = Reflect.apply;
+const socketArgs = net._normalizeArgs;
+const [normalizedSocketArgs] = Object.getOwnPropertySymbols(socketArgs([]));
+const get = Reflect.get;
+const absoluteRequestPath = /^https?:\/\//i;
 /** 普通 fork 子进程不是宿主 worker，不能继承其握手预加载器。 */
 export function prepareFork(args) {
     const optionsAt = Array.isArray(args[1]) || (args[1] == null && args.length >= 3) ? 2 : 1;
@@ -36,10 +48,10 @@ function networkHost(value) {
 }
 /** 规范化端口，无效时返回 default。 */
 function networkPort(value) {
-    return (typeof value === "number" && Number.isInteger(value)) ||
-        (typeof value === "string" && /^\d+$/.test(value))
-        ? String(value).slice(0, 8)
-        : "default";
+    if (typeof value !== "number" && (typeof value !== "string" || !value.trim()))
+        return "default";
+    const port = number(value);
+    return isInteger(port) && port >= 0 && port <= 65535 ? string(port) : "default";
 }
 /** 匹配与审计均省略 URL 凭据、查询参数及片段。 */
 function urlTarget(input, protocol) {
@@ -51,32 +63,81 @@ function urlTarget(input, protocol) {
         return `${protocol}//unresolved`;
     }
 }
-/** 描述 http/https 请求的目标与方法。 */
-export function describeRequest(operation, args, protocol) {
+/** 使用 Node 的 URL 转换，再合并调用方选项，供检查和实际请求共用。 */
+export function snapshotRequest(args, defaultAgent, https = false) {
     const first = args[0];
-    let options = {};
-    let url;
-    if (typeof first === "string" || first instanceof rawURL) {
-        try {
-            url = new rawURL(first);
-        }
-        catch {
-            // 策略评估后，保留原 API 对无效输入的处理行为。
-        }
-        if (args[1] && typeof args[1] === "object")
-            options = args[1];
+    const input = typeof first === "string" ? new rawURL(first) : first;
+    const url = input;
+    let options;
+    let callback = args[1];
+    if (typeof first === "string" ||
+        (url?.href && url.protocol && url.auth === undefined && url.path === undefined)) {
+        const second = args[1];
+        options = assign(create(null), urlToHttpOptions(url), typeof second === "function" ? undefined : second);
+        callback = typeof second === "function" ? second : args[2];
     }
-    else if (first && typeof first === "object")
-        options = first;
+    else {
+        options = assign(create(null), input);
+    }
+    if (options.path)
+        options.path = string(options.path);
+    const fallback = ((https ? defaultAgent : options._defaultAgent) || defaultAgent);
+    const agent = options.agent;
+    const effectiveAgent = agent === false || (agent == null && typeof options.createConnection !== "function")
+        ? fallback
+        : agent;
+    options.defaultPort ||= (effectiveAgent && effectiveAgent.defaultPort) || 80;
+    options.protocol ||= fallback.protocol;
+    return [options, callback];
+}
+/** 固定 Socket.connect 实际使用的目标字段，保留其余选项的读取语义。 */
+export function snapshotSocket(args) {
+    const first = args[0];
+    const [options, callback] = normalizedSocketArgs && Array.isArray(first) && first[normalizedSocketArgs]
+        ? first
+        : socketArgs(args);
+    const destination = {
+        __proto__: null,
+        path: options.path,
+        port: options.port,
+        host: options.host,
+    };
+    const snapshot = new Proxy(destination, {
+        get(target, key) {
+            return own(target, key) ? get(target, key) : get(options, key);
+        },
+    });
+    return [snapshot, callback ?? undefined];
+}
+/** TLS 的附加选项覆盖位置参数，使用合并结果执行同一次连接。 */
+export function snapshotTls(args) {
+    const [options, callback] = socketArgs(args);
+    const extra = args[1] !== null && typeof args[1] === "object" ? args[1] : args[2];
+    const snapshot = assign(create(null), options, extra);
+    return callback ? [snapshot, callback] : [snapshot];
+}
+/** 描述已归一化的 http/https 请求的目标与方法。 */
+export function describeRequest(operation, args, protocol) {
+    const options = args[0];
     if (options.socketPath)
         return { kind: "network", operation, target: "unix:socket", details: { transport: "unix" } };
-    const scheme = text(options.protocol, url?.protocol ?? protocol);
-    let host = text(options.hostname, text(options.host, url?.hostname ?? "localhost"));
+    const scheme = text(options.protocol, protocol);
+    let host = networkHost(text(options.hostname, text(options.host, "localhost")));
     if (host.includes(":") && !host.startsWith("[") && net.isIP(host) === 6)
         host = `[${host}]`;
-    const port = options.port ?? url?.port;
-    const pathname = text(options.path, url ? `${url.pathname}${url.search}` : "/");
-    const target = urlTarget(`${scheme}//${host}${port ? `:${String(port)}` : ""}${pathname}`, protocol);
+    const port = networkPort(options.port || options.defaultPort);
+    const path = text(options.path, "/");
+    let pathname = path.startsWith("/") ? path : `/${path}`;
+    if (absoluteRequestPath.test(path)) {
+        try {
+            pathname = new rawURL(path).pathname;
+        }
+        catch {
+            pathname = "/";
+        }
+    }
+    const authority = urlTarget(`${scheme}//${host}${port === "default" ? "" : `:${port}`}`, protocol);
+    const target = cleanTarget(authority.slice(0, -1) + pathname.split(/[?#]/, 1)[0]);
     return {
         kind: "network",
         operation,
@@ -92,14 +153,14 @@ export function describeSocket(operation, args, protocol) {
     let port;
     if (first && typeof first === "object") {
         const options = first;
+        if (options.socket && operation === "tls.connect")
+            return { kind: "network", operation, target: `${protocol}existing-socket` };
         if (options.path)
             return { kind: "network", operation, target: "unix:socket" };
-        host = text(options.host, text(options.hostname, "localhost"));
+        host = text(options.host, "localhost");
         port = options.port;
-        if (options.socket && !port)
-            return { kind: "network", operation, target: `${protocol}existing-socket` };
     }
-    else if (typeof first === "string" && !/^\d+$/.test(first))
+    else if (typeof first === "string" && !(number(first) >= 0))
         return { kind: "network", operation, target: "unix:socket" };
     else {
         port = first;
@@ -117,16 +178,16 @@ export function describeSocket(operation, args, protocol) {
 export function describeDatagram(socket, args) {
     let destination;
     try {
-        destination = socket.remoteAddress();
+        destination = apply(datagramPeer, socket, []);
     }
     catch {
         // 未连接的 socket 在每次 send 调用中指定目标。
     }
     if (!destination) {
-        const offsetStyle = typeof args[1] === "number" && typeof args[2] === "number" && typeof args[3] === "number";
+        const offsetStyle = args[4] || (args[3] && typeof args[3] !== "function");
         const at = offsetStyle ? 3 : 1;
         destination = {
-            port: typeof args[at] === "number" ? args[at] : undefined,
+            port: args[at],
             address: text(args[at + 1], "localhost"),
         };
     }
@@ -170,22 +231,13 @@ export function describeCommand(operation, args) {
         },
     };
 }
-/** 描述 fetch 请求的目标与方法。 */
-export function describeFetch(args) {
-    const input = args[0];
-    const value = requestClass && input instanceof requestClass
-        ? input.url
-        : typeof input === "string" || input instanceof rawURL
-            ? input
-            : "unknown";
-    const options = args[1];
+/** 描述 Node 已构造并即将派发的 fetch 请求。 */
+export function describeFetch(origin, path, method) {
     return {
         kind: "network",
         operation: "fetch",
-        target: urlTarget(value, "https:"),
-        details: {
-            method: cleanTarget(options?.method ?? (requestClass && input instanceof requestClass ? input.method : "GET")).slice(0, 32),
-        },
+        target: urlTarget(origin + path, "https:"),
+        details: { method: cleanTarget(method).slice(0, 32) },
     };
 }
 /** 监听端口同样是网络暴露面；只记录地址与端口，不记录回调。 */
@@ -222,14 +274,15 @@ export function describeUrl(operation, args, protocol) {
     return { kind: "network", operation, target: urlTarget(value, protocol) };
 }
 /** 文件目标只保留路径文本；句柄、fd 等非路径输入返回 undefined。 */
-export function filePath(value) {
+export function filePath(value, display = true) {
+    const format = (name) => (display ? cleanTarget(plainPath(name)) : plainPath(name));
     try {
         if (typeof value === "string")
-            return cleanTarget(plainPath(value));
+            return format(value);
         if (Buffer.isBuffer(value))
-            return cleanTarget(plainPath(value.toString("utf8")));
+            return format(value.toString("utf8"));
         if (value instanceof rawURL && value.protocol === "file:")
-            return cleanTarget(fileURLToPath(value));
+            return format(fileURLToPath(value));
     }
     catch {
         // 无效路径交给 fs 自身报错。
@@ -264,4 +317,4 @@ export function describeNative(args) {
 //# sourceMappingURL=descriptions.js.map
 // Guard 自有导出登记。
 import { registerModule as __guardRegisterExports } from "../protect/objects.js"
-__guardRegisterExports("instrumentation/descriptions.ts", { prepareFork, cleanTarget, describeRequest, describeSocket, describeDatagram, describeCommand, describeFetch, describeListen, describeDns, describeUrl, filePath, describeFile, describeNative })
+__guardRegisterExports("instrumentation/descriptions.ts", { prepareFork, cleanTarget, snapshotRequest, snapshotSocket, snapshotTls, describeRequest, describeSocket, describeDatagram, describeCommand, describeFetch, describeListen, describeDns, describeUrl, filePath, describeFile, describeNative })

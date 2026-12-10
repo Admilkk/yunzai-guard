@@ -37,7 +37,7 @@ pluginSandbox:
 
 # 系统沙箱，仅在 isolationMode 为 os-sandbox 时生效。
 sandbox:
-  # 整个业务进程的网络权限，仅用于系统沙箱。
+  # 整个业务进程的网络权限，仅用于系统沙箱。Linux 中，挂载范围内的本地 Unix 套接字仍受文件和服务权限控制。
   network: none
   # 系统沙箱允许写入的项目相对目录。
   writablePaths: [data, temp, logs, config/config]
@@ -82,10 +82,12 @@ rules: []
 
 # 监控范围。
 monitor:
-  # 记录插件经 fs 路径入口的文件操作；读取量通常较大，可按需开启。原生扩展内部的文件访问不在此范围。
+  # 控制插件经 fs 路径入口的普通审计。显式拒绝和重启规则在各档位都执行。原生扩展内部的文件访问不在此范围。
   files: write
   # 宿主定期从进程外读取业务进程树的读写字节与 TCP 连接，覆盖原生扩展；新的外部连接写入审计。只观察，不拦截。
   process: true
+  # Windows 下读取系统已有的防火墙出站审计，用于查看工作进程的连接和系统判定。启用前需配置系统审计和日志读取权限。
+  nativeNetwork: false
 
 # 版本检查与自动更新。
 update:

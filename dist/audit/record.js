@@ -1,6 +1,7 @@
 import { copyAuditData } from "./protocol.js";
 import { redactAuditText } from "./redaction.js";
 import { M } from "../shared/messages.js";
+import { auditOverflowDetails } from "./event.js";
 const secretKey = /token|password|passwd|secret|authorization|cookie|args|environment|headers|api[_-]?key|credential|nonce|signature|private[_-]?key/i;
 /** 判断为非数组的普通对象。 */
 const row = (value) => value !== null && typeof value === "object" && !Array.isArray(value);
@@ -67,6 +68,7 @@ export function storedAuditRecord(input) {
             (Number(value.incomplete ?? 0) > 0 ||
                 Number(value.unknown ?? 0) > 0 ||
                 Number(value.rejected ?? 0) > 0 ||
+                (operation === "audit-overflow" && Boolean(auditOverflowDetails(event?.details))) ||
                 value.outcome === "incomplete" ||
                 value.outcome === "settled-with-loss")),
     };

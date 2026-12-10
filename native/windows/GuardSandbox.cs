@@ -1033,7 +1033,7 @@ internal static partial class GuardSandbox
             }
             catch (Exception error) { Emit(new { type = "cleanup-error", message = error.Message }); return 1; }
         }
-        string root = null, cwd = null, journal = null, endpoint = null, readonlyLinks = null, network = "none";
+        string root = null, cwd = null, journal = null, endpoint = null, readonlyLinks = null, egressPolicy = null, network = "none";
         bool discardOutput = false, canonicalMetadata = false;
         var writes = new List<string>();
         var writeFiles = new List<string>();
@@ -1076,6 +1076,8 @@ internal static partial class GuardSandbox
                 endpoint = args[i];
             else if (option == "--network")
                 network = args[i];
+            else if (option == "--egress-policy")
+                egressPolicy = Path.GetFullPath(args[i]);
             else if (option == "--discard-output")
             {
                 if (args[i] != "true" && args[i] != "false") throw new ArgumentException("Invalid discard-output option");
@@ -1139,6 +1141,9 @@ internal static partial class GuardSandbox
         }
         if (network != "none" && network != "host")
             throw new ArgumentException("Unknown network mode");
+        if (egressPolicy != null && (network != "host" || journal == null ||
+            !String.Equals(egressPolicy, Path.Combine(Path.GetDirectoryName(journal), "egress.json"), StringComparison.OrdinalIgnoreCase)))
+            throw new ArgumentException("Egress policy must be stored in the private host-network session");
         if (endpoint != null && (!endpoint.StartsWith("\\\\.\\pipe\\yunzai-guard-", StringComparison.Ordinal) || !Regex.IsMatch(endpoint.Substring(9), "^yunzai-guard-[a-zA-Z0-9-]{16,100}$")))
             throw new ArgumentException("Invalid sandbox pipe endpoint");
         string profile = "YunzaiGuard." + Guid.NewGuid().ToString("N");
@@ -1148,6 +1153,7 @@ internal static partial class GuardSandbox
         bool initialized = false, createdProfile = false;
         var capabilitySids = new List<IntPtr>();
         IntPtr capabilityArray = IntPtr.Zero;
+        GuardNetworkPolicy outboundPolicy = null;
         try
         {
             foreach (string write in writes)
@@ -1312,6 +1318,8 @@ internal static partial class GuardSandbox
                     command.Append(' ');
                 command.Append(Quote(args[i]));
             }
+            if (egressPolicy != null)
+                outboundPolicy = GuardNetworkPolicy.Open(package.Value, egressPolicy);
             Check(CreateProcessW(exe, command, IntPtr.Zero, IntPtr.Zero, true, 0x08080404, environment, cwd, ref startup, out process), "create AppContainer worker");
             bool inJob;
             Check(IsProcessInJob(process.process, Job, out inJob) && inJob, "verify atomically assigned worker job");
@@ -1402,6 +1410,7 @@ internal static partial class GuardSandbox
                 profile = profile,
                 pipe = "\\\\.\\pipe\\" + pipeName,
                 network = network,
+                egressPolicy = outboundPolicy != null,
                 rawOutput = discardOutput ? "nul" : "pipe",
                 job = "kill-on-close-no-breakaway",
                 canonicalMetadata = CanonicalMetadataSnapshot()
@@ -1451,6 +1460,9 @@ internal static partial class GuardSandbox
                 WaitForSingleObject(process.process, 5000);
                 CloseHandle(process.process);
             }
+            if (outboundPolicy != null)
+                try { outboundPolicy.Dispose(); }
+                catch (Exception error) { Console.Error.WriteLine("WFP session cleanup failed: " + error.Message); }
             if (process.thread != IntPtr.Zero)
                 CloseHandle(process.thread);
             if (Listener != null)

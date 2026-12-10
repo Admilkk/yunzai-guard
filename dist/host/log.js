@@ -3,6 +3,9 @@ import path from "node:path";
 import { finished } from "node:stream/promises";
 import { M } from "../shared/messages.js";
 const defaultMaxBytes = 4 * 1024 * 1024;
+function outputConsumerClosed(error) {
+    return error?.code === "EPIPE";
+}
 /** 返回普通文件的状态，不存在或非普通文件时返回 undefined。 */
 function ordinaryFile(file) {
     try {
@@ -146,8 +149,28 @@ export function pipeHostOutput(child, stdout = process.stdout, stderr = process.
         if (!source)
             return [];
         const target = index === 0 ? stdout : stderr;
-        const completion = finished(source, { writable: false, cleanup: true }).then(() => new Promise((resolve, reject) => target.write("", error => (error ? reject(error) : resolve()))));
-        source.pipe(target, { end: false });
+        // A closed consumer no longer accepts output. Drain the worker pipe so shutdown can finish.
+        const resume = (unbound) => {
+            if (unbound === source && !source.readableEnded)
+                source.resume();
+        };
+        target.on("unpipe", resume);
+        const completion = finished(source, { writable: false, cleanup: true })
+            .then(() => {
+            if (outputConsumerClosed(target.errored))
+                return;
+            return new Promise((resolve, reject) => target.write("", error => {
+                if (error && !outputConsumerClosed(error))
+                    reject(error);
+                else
+                    resolve();
+            }));
+        })
+            .finally(() => target.off("unpipe", resume));
+        if (outputConsumerClosed(target.errored))
+            source.resume();
+        else
+            source.pipe(target, { end: false });
         return [completion];
     });
     const drained = Promise.all(pending).then(() => { });

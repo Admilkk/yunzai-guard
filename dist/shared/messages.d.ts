@@ -387,10 +387,6 @@ declare const messages: {
         bodyObject: string;
         codeRate: string;
         tooManyStreams: string;
-        codeTitle: string;
-        codeValue: (code: unknown) => string;
-        codeTtl: string;
-        codeWarn: string;
         bannerStarted: (elapsed: unknown) => string;
         bannerUrls: string;
         bannerHint: string;
@@ -485,6 +481,7 @@ declare const messages: {
         writableOrdinary: string;
         cleanupOutside: string;
         sessionReparse: string;
+        sessionChanged: string;
         ownerRecord: string;
         ownerMismatch: string;
         previousCleanup: (stdout: unknown, stderr: unknown) => string;
@@ -1269,10 +1266,6 @@ export declare const M: {
         bodyObject: string;
         codeRate: string;
         tooManyStreams: string;
-        codeTitle: string;
-        codeValue: (code: unknown) => string;
-        codeTtl: string;
-        codeWarn: string;
         bannerStarted: (elapsed: unknown) => string;
         bannerUrls: string;
         bannerHint: string;
@@ -1367,6 +1360,7 @@ export declare const M: {
         writableOrdinary: string;
         cleanupOutside: string;
         sessionReparse: string;
+        sessionChanged: string;
         ownerRecord: string;
         ownerMismatch: string;
         previousCleanup: (stdout: unknown, stderr: unknown) => string;

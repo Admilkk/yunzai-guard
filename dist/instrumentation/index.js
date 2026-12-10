@@ -10,10 +10,12 @@ import diagnostics from "node:diagnostics_channel";
 import { syncBuiltinESMExports } from "node:module";
 import { promisify } from "node:util";
 import { setInterval, clearInterval } from "node:timers";
-import { evaluatePolicy, GuardDeniedError } from "../config/policy.js";
+import { evaluatePolicy, GuardDeniedError, kindMatches, } from "../config/policy.js";
 import { prepareNodeLaunch, prepareSpawnOptions, snapshotLaunch, isDirectNodeLaunch, } from "../runtime/launch.js";
-import { arrayIsArray, arraySlice, arrayEach, arrayPush, objectCreate, objectHasOwn, stringIndexOf, stringLower, stringSlice, newWeakMap, weakMapSet, weakMapGet, weakMapDelete, objectFreeze, promiseReject, sameDescriptor, timestamp, newMap, mapGet, mapSet, mapSize, mapClear, } from "../protect/intrinsics.js";
-import { cleanTarget, prepareFork, describeRequest, describeSocket, describeDatagram, describeCommand, describeFetch, describeListen, describeDns, describeUrl, describeFile, describeNative, filePath, } from "./descriptions.js";
+import { arrayIsArray, arraySlice, arrayEach, arrayMap, arraySome, arrayPush, objectCreate, objectHasOwn, stringIndexOf, stringLower, stringSlice, newWeakMap, weakMapSet, weakMapGet, weakMapDelete, objectFreeze, promiseReject, sameDescriptor, timestamp, newMap, mapGet, mapSet, mapSize, mapClear, } from "../protect/intrinsics.js";
+import { Paths } from "../protect/paths.js";
+import { cleanTarget, prepareFork, snapshotRequest, snapshotSocket, snapshotTls, describeRequest, describeSocket, describeDatagram, describeCommand, describeListen, describeDns, describeUrl, describeFile, describeNative, filePath, } from "./descriptions.js";
+import { installFetch } from "./fetch.js";
 import { M } from "../shared/messages.js";
 const descriptor = Object.getOwnPropertyDescriptor;
 const define = Object.defineProperty;
@@ -42,6 +44,18 @@ function stackPlugin() {
     }
     return undefined;
 }
+/** 统一调用与后代启动的插件归因。 */
+export function resolvePlugin(contextProvider) {
+    try {
+        const plugin = contextProvider?.() ?? stackPlugin();
+        if (plugin)
+            return cleanTarget(plugin).slice(0, 128);
+    }
+    catch {
+        // 无法读取归因信息时保留未知来源。
+    }
+    return "unknown";
+}
 /**
  * 在 app.js 前安装，覆盖 JS 内置调用点及同步后的 ESM 绑定。
  * 原生代码、此前捕获的引用和外部程序不在此钩子的保护范围内。
@@ -53,42 +67,40 @@ export function installInstrumentation(settings, emit, contextProvider, launchCo
     let timer;
     const launches = newWeakMap();
     const recentFiles = newMap();
+    const fileTargetRules = arraySome(settings.rules, rule => Boolean(rule.target) && kindMatches(rule.kind, "filesystem"));
     const spawnOptions = newWeakMap();
     const nativeLaunches = newWeakMap();
     let publishingSpawn = 0;
     /** 上报事件，传输异常不影响业务调用。 */
     function report(event) {
+        inside++;
         try {
             emit(event);
         }
         catch {
             // 父进程断连由 worker 生命周期处理，不由这些 API 包装器处理。
         }
+        finally {
+            inside--;
+        }
     }
     /** 返回当前调用的插件归因，未知时为 unknown。 */
     function attribution() {
-        let plugin;
-        try {
-            plugin = contextProvider?.() ?? stackPlugin();
-        }
-        catch {
-            plugin = undefined;
-        }
-        return plugin ? cleanTarget(plugin).slice(0, 128) : "unknown";
+        return resolvePlugin(contextProvider);
     }
     /** 评估事件并上报；非 audit 动作抛出拒绝错误。 */
-    function inspect(description, plugin = attribution()) {
+    function inspect(description, plugin = attribution(), knownDecision) {
         const event = {
             kind: description.kind,
             operation: description.operation,
             target: description.target,
             plugin,
         };
-        const decision = evaluatePolicy(settings, event);
+        const { matchedTarget, ...decision } = knownDecision ?? evaluatePolicy(settings, event);
         report({
             ...event,
             ...decision,
-            target: cleanTarget(description.auditTarget ?? description.target),
+            target: cleanTarget(description.auditTarget ?? matchedTarget ?? description.target),
             timestamp: timestamp(),
             details: {
                 ...description.details,
@@ -135,24 +147,18 @@ export function installInstrumentation(settings, emit, contextProvider, launchCo
             return;
         const { rejects = false, prepare: prepareArgs, snapshot: snapshotArgs, check } = options;
         const invoke = (thisArg, args, callable = original) => {
-            if (snapshotArgs)
+            if (snapshotArgs && !disposed)
                 args = snapshotArgs(args);
             check?.(args);
             if (inside || disposed)
                 return apply(callable, thisArg, prepareArgs ? prepareArgs(args) : args);
-            inside++;
             try {
-                try {
-                    inspect(describe(thisArg, args));
-                }
-                catch (error) {
-                    if (rejects)
-                        return promiseReject(error);
-                    throw error;
-                }
+                inspect(describe(thisArg, args));
             }
-            finally {
-                inside--;
+            catch (error) {
+                if (rejects)
+                    return promiseReject(error);
+                throw error;
             }
             // 原生 API 可能同步调用用户回调，例如自定义 DNS 查询。
             // 这些回调仍须监控，不能将整个原生调用都视为可信。
@@ -202,7 +208,7 @@ export function installInstrumentation(settings, emit, contextProvider, launchCo
         replace(container, key, name, wrapped);
     }
     /** 构造器与直接调用都先检查；惰性全局访问器先固定为数据属性。 */
-    function guardClass(container, key, name, describe) {
+    function guardClass(container, key, name, describe, snapshot) {
         const current = descriptor(container, key);
         if (!current)
             return;
@@ -219,56 +225,63 @@ export function installInstrumentation(settings, emit, contextProvider, launchCo
         const check = (args) => {
             if (inside || disposed)
                 return;
-            inside++;
-            try {
-                inspect(describe(args));
-            }
-            finally {
-                inside--;
-            }
+            inspect(describe(args));
         };
         replace(container, key, name, new Proxy(target, {
             /** 构造前检查。 */
             construct(target, args, newTarget) {
+                if (snapshot && !disposed)
+                    args = snapshot(args);
                 check(args);
                 return construct(target, args, newTarget);
             },
             /** 直接调用前检查。 */
             apply(target, thisArg, args) {
+                if (snapshot && !disposed)
+                    args = snapshot(args);
                 check(args);
                 return apply(target, thisArg, args);
             },
         }));
     }
-    /** 按 monitor.files 记录业务文件访问。 */
+    /** 两端分别执行首条匹配规则。观察档位只影响普通审计记录。 */
     function observeFile(operation, target, write, source) {
-        const mode = settings.monitor.files;
-        if (inside || disposed || mode === "off" || (!write && mode !== "all"))
+        if (inside || disposed)
             return;
-        const file = filePath(target);
+        const file = filePath(target, false);
         if (!file)
             return;
-        inside++;
-        try {
-            const description = describeFile(operation, file, write, filePath(source));
-            const plugin = attribution();
-            const key = `${plugin}\0${operation}\0${file}`;
-            const now = clock();
-            const last = mapGet(recentFiles, key);
-            // 仅省略重复的 audit 记录；deny/restart 每次都要执行。
-            if (last !== undefined &&
-                now - last < fileRepeatMs &&
-                evaluatePolicy(settings, { kind: "filesystem", operation, target: file, plugin }).action ===
-                    "audit")
-                return;
-            if (mapSize(recentFiles) >= 1024)
-                mapClear(recentFiles);
-            mapSet(recentFiles, key, now);
-            inspect(description, plugin);
+        const plugin = attribution();
+        const decideFile = (description, value) => evaluatePolicy(settings, { ...description, plugin }, fileTargetRules
+            ? arrayMap(Paths.identities(typeof value === "string" ? value : description.target), name => filePath(name, false))
+            : undefined);
+        const description = describeFile(operation, file, write, filePath(source));
+        const decision = decideFile(description, target);
+        if (decision.action === "restart")
+            return inspect(description, plugin, decision);
+        // 创建符号链接只写链接本身，源参数是链接内容，不会打开该路径。
+        const sourceFile = operation === "fs.symlink" ? undefined : filePath(source, false);
+        if (sourceFile) {
+            const sourceDescription = describeFile(operation, sourceFile, operation === "fs.rename");
+            const sourceDecision = decideFile(sourceDescription, source);
+            if (sourceDecision.action === "restart" ||
+                (sourceDecision.action === "deny" && decision.action === "audit"))
+                return inspect(sourceDescription, plugin, sourceDecision);
         }
-        finally {
-            inside--;
-        }
+        if (decision.action === "deny")
+            return inspect(description, plugin, decision);
+        const mode = settings.monitor.files;
+        if (mode === "off" || (!write && mode !== "all"))
+            return;
+        const key = `${plugin}\0${operation}\0${file}`;
+        const now = clock();
+        const last = mapGet(recentFiles, key);
+        if (last !== undefined && now - last < fileRepeatMs)
+            return;
+        if (mapSize(recentFiles) >= 1024)
+            mapClear(recentFiles);
+        mapSet(recentFiles, key, now);
+        inspect(description, plugin, decision);
     }
     /** 检查已安装的包装是否被替换，变化时上报一次。 */
     function checkIntegrity() {
@@ -346,11 +359,15 @@ export function installInstrumentation(settings, emit, contextProvider, launchCo
             [http, "http:"],
             [https, "https:"],
         ]) {
-            for (const operation of ["request", "get"])
-                wrap(module, operation, `${scheme.slice(0, -1)}.${operation}`, (_this, args) => describeRequest(`${scheme.slice(0, -1)}.${operation}`, args, scheme));
+            for (const operation of ["request", "get"]) {
+                const name = `${scheme.slice(0, -1)}.${operation}`;
+                wrap(module, operation, name, (_this, args) => describeRequest(name, args, scheme), {
+                    snapshot: args => snapshotRequest(args, module.globalAgent, module === https),
+                });
+            }
         }
         // 直接 new ClientRequest() 不会调用导出的 request/get 函数。
-        guardClass(http, "ClientRequest", "http.ClientRequest", args => describeRequest("http.ClientRequest", args, "http:"));
+        guardClass(http, "ClientRequest", "http.ClientRequest", args => describeRequest("http.ClientRequest", args, "http:"), args => snapshotRequest(args, http.globalAgent));
         wrap(http2, "connect", "http2.connect", (_this, args) => describeUrl("http2.connect", args, "https:"));
         for (const [key, protocol] of [
             ["WebSocket", "wss:"],
@@ -386,13 +403,11 @@ export function installInstrumentation(settings, emit, contextProvider, launchCo
         // 原生扩展加载后其内部 I/O 不经过 JS 入口，只能记录加载本身及归因。
         wrap(process, "dlopen", "process.dlopen", (_this, args) => describeNative(args));
         // net.connect/createConnection 总会调用 Socket#connect，只在这一处检查，避免同一连接记录两次。
-        wrap(net.Socket.prototype, "connect", "net.Socket.prototype.connect", (_this, args) => describeSocket("socket.connect", args, "tcp://"));
-        wrap(tls, "connect", "tls.connect", (_this, args) => describeSocket("tls.connect", args, "tls://"));
+        wrap(net.Socket.prototype, "connect", "net.Socket.prototype.connect", (_this, args) => describeSocket("socket.connect", args, "tcp://"), { snapshot: snapshotSocket });
+        wrap(tls, "connect", "tls.connect", (_this, args) => describeSocket("tls.connect", args, "tls://"), { snapshot: snapshotTls });
         wrap(dgram.Socket.prototype, "connect", "dgram.Socket.prototype.connect", (_this, args) => describeSocket("udp.connect", args, "udp://"));
         wrap(dgram.Socket.prototype, "send", "dgram.Socket.prototype.send", (socket, args) => describeDatagram(socket, args));
-        wrap(globalThis, "fetch", "globalThis.fetch", (_this, args) => describeFetch(args), {
-            rejects: true,
-        });
+        installFetch(replace, () => !disposed && !inside, inspect, attribution);
         const originalPublish = descriptor(spawnChannel, "publish");
         const guardedPublish = function (data) {
             const options = data?.options;
@@ -420,6 +435,41 @@ export function installInstrumentation(settings, emit, contextProvider, launchCo
             prototype: getPrototype(spawnChannel),
             restore: true,
         });
+        function inspectSpawn(options) {
+            // 使用实际传给 Node 启动入口的环境。
+            const env = arrayIsArray(options.envPairs)
+                ? objectCreate(null)
+                : undefined;
+            if (env)
+                for (let index = 0; index < options.envPairs.length; index++) {
+                    const pair = options.envPairs[index];
+                    if (typeof pair !== "string")
+                        continue;
+                    const at = stringIndexOf(pair, "=");
+                    if (at <= 0)
+                        continue;
+                    const name = stringSlice(pair, 0, at);
+                    const key = windows && stringLower(name) === "path" ? "PATH" : name;
+                    if (!objectHasOwn(env, key))
+                        env[key] = stringSlice(pair, at + 1);
+                }
+            const args = [
+                options.file,
+                arrayIsArray(options.args) ? arraySlice(options.args, 1) : [],
+                { cwd: options.cwd, env },
+            ];
+            checkCommand?.("spawn", args);
+            if (disposed)
+                return;
+            const description = describeCommand("spawn", args);
+            description.details = {
+                ...description.details,
+                childMonitoring: launchContext?.manifestPath && isDirectNodeLaunch("spawn", args)
+                    ? "runtime-requested"
+                    : "creation-only",
+            };
+            inspect(description);
+        }
         const rawSpawn = childProcess.ChildProcess.prototype.spawn;
         replace(childProcess.ChildProcess.prototype, "spawn", "ChildProcess.prototype.spawn", function (input) {
             if (!input || typeof input !== "object" || arrayIsArray(input))
@@ -429,41 +479,8 @@ export function installInstrumentation(settings, emit, contextProvider, launchCo
             const known = token && typeof token === "object" && weakMapGet(launches, token);
             if (known)
                 weakMapDelete(launches, token);
-            if (!known) {
-                // 底层入口没有公开 env；使用实际传给系统的 envPairs 检查 PATH 中的脚本。
-                const environment = arrayIsArray(options.envPairs)
-                    ? objectCreate(null)
-                    : undefined;
-                if (environment)
-                    for (let index = 0; index < options.envPairs.length; index++) {
-                        const pair = options.envPairs[index];
-                        if (typeof pair !== "string")
-                            continue;
-                        const at = stringIndexOf(pair, "=");
-                        if (at <= 0)
-                            continue;
-                        const name = stringSlice(pair, 0, at);
-                        const key = windows && stringLower(name) === "path" ? "PATH" : name;
-                        if (!objectHasOwn(environment, key))
-                            environment[key] = stringSlice(pair, at + 1);
-                    }
-                const args = [
-                    options.file,
-                    arrayIsArray(options.args) ? arraySlice(options.args, 1) : [],
-                    { cwd: options.cwd, env: environment },
-                ];
-                checkCommand?.("spawn", args);
-                if (!disposed) {
-                    const description = describeCommand("spawn", args);
-                    description.details = {
-                        ...description.details,
-                        childMonitoring: launchContext?.manifestPath && isDirectNodeLaunch("spawn", args)
-                            ? "runtime-requested"
-                            : "creation-only",
-                    };
-                    inspect(description);
-                }
-            }
+            if (!known)
+                inspectSpawn(options);
             weakMapSet(spawnOptions, options, true);
             const handle = this && typeof this === "object" ? this._handle : undefined;
             if (handle && typeof handle === "object")
@@ -497,32 +514,8 @@ export function installInstrumentation(settings, emit, contextProvider, launchCo
                 if (!sameLaunch) {
                     if (typeof args[0] !== "string" || !arrayIsArray(args[1]))
                         throw new LaunchTypeError("Invalid native process arguments");
-                    const options = prepareSpawnOptions({
-                        file: args[0],
-                        args: args[1],
-                        cwd: args[2],
-                        envPairs: args[3],
-                    });
-                    const env = arrayIsArray(options.envPairs)
-                        ? objectCreate(null)
-                        : undefined;
-                    if (env)
-                        for (let index = 0; index < options.envPairs.length; index++) {
-                            const pair = options.envPairs[index];
-                            if (typeof pair !== "string")
-                                continue;
-                            const at = stringIndexOf(pair, "=");
-                            if (at > 0) {
-                                const key = stringSlice(pair, 0, at);
-                                if (!objectHasOwn(env, key))
-                                    env[key] = stringSlice(pair, at + 1);
-                            }
-                        }
-                    checkCommand("spawn", [
-                        options.file,
-                        arraySlice(options.args, 1),
-                        { cwd: options.cwd, env },
-                    ]);
+                    const options = prepareSpawnOptions({ file: args[0], args: args[1], cwd: args[2], envPairs: args[3] }, launchContext);
+                    inspectSpawn(options);
                     const next = [options.file, options.args, options.cwd, options.envPairs];
                     arrayEach(arraySlice(args, 4), value => arrayPush(next, value));
                     args = next;
@@ -593,4 +586,4 @@ export function installInstrumentation(settings, emit, contextProvider, launchCo
 //# sourceMappingURL=index.js.map
 // Guard 自有导出登记。
 import { registerModule as __guardRegisterExports } from "../protect/objects.js"
-__guardRegisterExports("instrumentation/index.ts", { installInstrumentation })
+__guardRegisterExports("instrumentation/index.ts", { resolvePlugin, installInstrumentation })

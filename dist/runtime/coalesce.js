@@ -66,7 +66,8 @@ export class EventCoalescer {
         const stale = [];
         mapEach(this.#entries, (entry, key) => {
             if (entry.repeated > 0) {
-                const sent = this.#send({
+                // 未被接收的汇总仍保留计数，重试本身不计为丢失的原始事件。
+                const sent = this.#options.forward({
                     ...entry.event,
                     timestamp: new Date(now).toISOString(),
                     details: { ...entry.event.details, repeated: entry.repeated, windowMs: window },

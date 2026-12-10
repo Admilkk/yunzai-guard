@@ -1,4 +1,4 @@
-import { decide, defaultPolicyDecision, matchGlob } from "./policy.js";
+import { decide, defaultPolicyDecision, isShellCommandEvent, matchGlob } from "./policy.js";
 /** 原始事件和面板审计包装共用最小的收紧证据，不转交其他详情。 */
 export function scriptExecutionDetails(details) {
     const event = details?.event;
@@ -17,6 +17,8 @@ export function samplePolicyDecision(event, rules) {
             continue;
         if (!rule.target || rule.target === "*")
             return { action: rule.action, ruleId: rule.id, uncertain: false };
+        if (isShellCommandEvent(event))
+            return { action: rule.action, ruleId: rule.id, uncertain: true };
         if (event.target.includes("[path-redacted]")) {
             try {
                 const origin = new URL(event.target).origin;
@@ -29,8 +31,7 @@ export function samplePolicyDecision(event, rules) {
             catch { }
             return { action: rule.action, ruleId: rule.id, uncertain: true };
         }
-        if ((event.kind === "process" && ["exec", "execSync"].includes(event.operation)) ||
-            /\[(?:redacted|path-redacted|truncated)\]/i.test(event.target))
+        if (/\[(?:redacted|path-redacted|truncated)\]/i.test(event.target))
             return { action: rule.action, ruleId: rule.id, uncertain: true };
         if (decide(event, [rule]).ruleId === rule.id)
             return { action: rule.action, ruleId: rule.id, uncertain: false };

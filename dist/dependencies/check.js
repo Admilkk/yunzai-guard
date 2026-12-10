@@ -7,13 +7,16 @@ import { compileWindowsSandbox } from "../sandbox/windows.js";
 import { M } from "../shared/messages.js";
 /** 只准备当前模式确实需要的组件，不安装系统服务或提升权限。 */
 export async function prepareDependencies(settings) {
+    if (settings.sandbox.egress && process.platform !== "linux" && process.platform !== "win32")
+        throw new Error("sandbox.egress 需要 Linux 或 Windows 系统沙箱");
     const repository = fileURLToPath(new URL("../../", import.meta.url));
     const node = await prepareNode(repository);
     const result = {
         platform: process.platform,
+        architecture: process.arch,
         node,
         privateOfficialNode: node !== process.execPath,
-        currentNodeQualified: process.platform !== "win32" || nodeReady(process.execPath),
+        currentNodeQualified: process.platform !== "win32" || nodeReady(process.execPath, process.arch),
     };
     if (process.platform === "win32") {
         const powershell = path.join(process.env.SystemRoot || "C:\\Windows", "System32/WindowsPowerShell/v1.0/powershell.exe");

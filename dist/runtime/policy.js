@@ -1,4 +1,4 @@
-import { evaluatePolicy, kindMatches, matchGlob } from "../config/policy.js";
+import { evaluatePolicy, isShellCommandEvent, kindMatches, matchGlob, } from "../config/policy.js";
 import { arrayIncludes } from "../protect/intrinsics.js";
 /** 判断规则是否适用于该事件的类型。 */
 function applicable(rule, event) {
@@ -62,9 +62,7 @@ export function runtimeEventDecision(settings, event) {
             return decision;
         // 仅 shell 命令目标会在传输前有意缩减为可执行程序。
         // 报告仍是 JS 自报证据，不能独立证明完整命令已匹配。
-        const redactedShell = event.kind === "process" &&
-            arrayIncludes(["exec", "execSync"], event.operation) &&
-            event.details?.argumentsRedacted === true;
+        const redactedShell = isShellCommandEvent(event) && event.details?.argumentsRedacted === true;
         if (!redactedShell && decision.ruleId !== rule.id)
             return decision;
         if (redactedShell) {

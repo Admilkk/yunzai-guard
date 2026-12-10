@@ -25,7 +25,7 @@ Yunzai Guard 以独立插件形式运行，**不修改 Yunzai 核心与业务插
 
 ## 安装 💡
 
-**环境要求**：Windows x64、Linux x64 或 macOS（实验）、Node.js `>=23.11.0`，以及能正常启动的 [TRSS-Yunzai](https://github.com/TimeRainStarSky/Yunzai) 或 [玖璃（JiuLi）](https://github.com/HL-z7/JiuLi)。PM2 可选（`>=5.0.0`，fork 单实例）。
+**环境要求**：Windows x64 / Windows 11 ARM64（ARM64 需要 .NET Framework 4.8.1）、Linux x64 / ARM64 或 macOS（实验）、Node.js `>=23.11.0`，以及能正常启动的 [TRSS-Yunzai](https://github.com/TimeRainStarSky/Yunzai) 或 [玖璃（JiuLi）](https://github.com/HL-z7/JiuLi)。PM2 可选（`>=5.0.0`，fork 单实例）。
 
 在 Yunzai 根目录执行（推荐）：
 
@@ -35,17 +35,22 @@ git clone --depth=1 -b release https://github.com/Admilkk/yunzai-guard.git ./plu
 
 `release` 分支是编译好的发布版，免编译即可使用。之后直接发送 `#guard更新`、在控制台点“立即更新”，或在插件目录 `git pull` 都能更新。Windows 首次启动会下载并校验固定版本的 Node 运行时。
 
+Linux ARM64 和 Windows 11 ARM64 均支持直接启动 Guard。Linux 使用匹配架构的静态 bubblewrap；Windows ARM64 使用固定 SHA-256 的 ARM64 Node 和对应的进程身份辅助器。ARM64 不开放已有 PM2 daemon 的旧 Inspector 自动接管。详见 [ARM64 支持与验证边界](https://github.com/Admilkk/yunzai-guard/blob/main/docs/ARM64.md)。
+
 <details><summary>也可以下载发布包</summary>
 
 从 [Releases](https://github.com/Admilkk/yunzai-guard/releases) 下载对应平台的包，解压为 `plugins/yunzai-guard`，同样支持 `#guard更新` 与控制台更新：
 
-| 资产                               | 说明                                                       |
-| ---------------------------------- | ---------------------------------------------------------- |
-| `yunzai-guard-v*-win-x64.zip`      | Windows 包，**内置固定版本 Node 运行时**，首次启动无需下载 |
-| `yunzai-guard-v*-linux-x64.tar.gz` | Linux 包                                                   |
-| `yunzai-guard-v*-macos.tar.gz`     | macOS 包                                                   |
-| `node-v24.22.1-win-x64.exe`        | 与 Windows 包一致的独立 Node 运行时                        |
-| `SHA256SUMS.txt`                   | 全部资产的 SHA-256 校验和                                  |
+| 资产                                 | 说明                                               |
+| ------------------------------------ | -------------------------------------------------- |
+| `yunzai-guard-v*-win-x64.zip`        | Windows x64 包，内置对应架构的固定 Node 运行时     |
+| `yunzai-guard-v*-win-arm64.zip`      | Windows ARM64 专包，内置对应架构的固定 Node 运行时 |
+| `yunzai-guard-v*-linux-x64.tar.gz`   | Linux 包                                           |
+| `yunzai-guard-v*-linux-arm64.tar.gz` | Linux ARM64 包（AArch64），不与 x64 混用           |
+| `yunzai-guard-v*-macos.tar.gz`       | macOS 包                                           |
+| `node-v24.22.1-win-x64.exe`          | 与 Windows x64 包一致的独立 Node 运行时            |
+| `node-v24.22.1-win-arm64.exe`        | 与 Windows ARM64 包一致的独立 Node 运行时          |
+| `SHA256SUMS.txt`                     | 全部资产的 SHA-256 校验和                          |
 
 </details>
 
@@ -114,7 +119,7 @@ TRSS 官方 Docker 脚本（`node . start`）与 `node . daemon` 守护模式会
 
 <details><summary>Web 控制台</summary>
 
-宿主启动后在终端打印地址（本机通常为 `http://127.0.0.1:21733/`），首次登录用终端中的一次性验证码。也可以由主人发送 `#guard登录`（`#guard登陆`、`#guard面板` 同样可用），宿主会私聊发送一次性登录链接：5 分钟内有效，仅可使用一次。使用反向代理或端口映射时，请在「系统设置 → 会话与面板」中填写外部访问地址；不需要此功能时可在同一处关闭聊天登录。
+宿主启动后在终端打印地址（本机通常为 `http://127.0.0.1:21733/`）。首次登录时，在面板获取一次性验证码，然后在宿主的 `data/yunzai-guard/login-code.txt` 中读取。也可以由主人发送 `#guard登录`（`#guard登陆`、`#guard面板` 同样可用），宿主会私聊发送一次性登录链接，5 分钟内有效，仅可使用一次。使用反向代理或端口映射时，请在「系统设置 → 会话与面板」中填写外部访问地址。同一处关闭聊天登录会撤销尚未使用的链接。
 
 - 首页“需要处理”按插件、行为、目标和规则合并近期记录，可直接放行、拦截或标记“保持现状”。新目标或配置变化后重新提示。
 - 插件权限：单独或批量配置，支持“限制联网”“限制外部命令”“恢复继承全局规则”快捷套餐。
