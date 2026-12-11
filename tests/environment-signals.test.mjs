@@ -5,8 +5,10 @@ import os from "node:os"
 import path from "node:path"
 import net from "node:net"
 import { spawn, spawnSync } from "node:child_process"
+import { createHash } from "node:crypto"
 import { once } from "node:events"
 import { fileURLToPath } from "node:url"
+import { legacyProjectPort } from "../dist/host/lock.js"
 import { readAuditRecords } from "./audit-reader.mjs"
 
 const packagedRoot = process.env.GUARD_TEST_SIGNALS_PACKAGE_ROOT
@@ -33,13 +35,39 @@ async function until(predicate, message, timeout = 15000) {
   }
   throw new Error(message)
 }
+// The manager lifecycle tests require a free legacy port. Port conflicts and exclusions
+// are exercised separately by the project lock tests.
+async function fixtureRoot() {
+  for (let attempt = 0; attempt < 10; attempt++) {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "guard-manager-signals-"))
+    if (process.platform !== "win32") return root
+    const projectId = createHash("sha256")
+      .update(fs.realpathSync.native(root).toLowerCase())
+      .digest("hex")
+      .slice(0, 16)
+    const probe = net.createServer()
+    try {
+      probe.listen({ host: "127.0.0.1", port: legacyProjectPort(projectId), exclusive: true })
+      await once(probe, "listening")
+      await new Promise((resolve, reject) =>
+        probe.close(error => (error ? reject(error) : resolve())),
+      )
+      return root
+    } catch (error) {
+      removeOwnTemp(root)
+      if (error.code !== "EADDRINUSE" && error.code !== "EACCES") throw error
+    }
+  }
+  throw new Error("No usable legacy port for the manager lifecycle fixture")
+}
+
 async function fixture({
   onlineDelay = 120,
   exitDelay = 60,
   writeStdout = false,
   holdOnline = false,
 } = {}) {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), "guard-manager-signals-"))
+  const root = await fixtureRoot()
   const state = path.join(root, "data/yunzai-guard")
   fs.mkdirSync(state, { recursive: true })
   fs.writeFileSync(path.join(state, "panel.json"), '{"enabled":false}')

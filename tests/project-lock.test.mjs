@@ -337,13 +337,13 @@ test(
 
 test(
   "an existing Windows excluded TCP range uses the real named-pipe admission path",
-  { skip: process.platform !== "win32", timeout: 10000 },
+  { skip: process.platform !== "win32", timeout: 45000 },
   async t => {
     const f = fixture(t)
     const output = execFileSync(
       path.join(process.env.SystemRoot || "C:\\Windows", "System32/netsh.exe"),
       ["interface", "ipv4", "show", "excludedportrange", "protocol=tcp"],
-      { encoding: "utf8", windowsHide: true, timeout: 5000 },
+      { encoding: "utf8", windowsHide: true, timeout: 15000 },
     )
     const ranges = excludedPortRanges(output).filter(
       ([start, end]) => start <= 59999 && end >= 40000,
@@ -353,7 +353,7 @@ test(
     const table = execFileSync(
       path.join(process.env.SystemRoot || "C:/Windows", "System32/netstat.exe"),
       ["-ano"],
-      { encoding: "utf8", windowsHide: true, timeout: 5000 },
+      { encoding: "utf8", windowsHide: true, timeout: 15000 },
     )
     // A real service bound to an excluded port must be refused. Pick an
     // unoccupied fixture port instead of mistaking that refusal for a bug.
