@@ -54,10 +54,22 @@ for (const item of ["index.js", "dist", "native", "examples", "package.json"])
   fs.cpSync(path.join(repository, item), path.join(plugin, item), { recursive: true })
 fs.rmSync(stateDir, { recursive: true, force: true })
 fs.mkdirSync(stateDir, { recursive: true })
+const probeFile = "data/guard-smoke-probe.txt"
+fs.writeFileSync(path.join(root, probeFile), "Guard smoke probe\n")
 fs.writeFileSync(
   path.join(stateDir, "settings.json"),
   JSON.stringify({
-    rules: [{ id: "smoke-files", plugin: "guard-smoke", kind: "filesystem", action: "deny" }],
+    // Keep module reads available; only deny the probe's dedicated fixture file.
+    rules: [
+      {
+        id: "smoke-files",
+        plugin: "guard-smoke",
+        kind: "filesystem",
+        operation: "fs.readFile",
+        target: "*guard-smoke-probe.txt",
+        action: "deny",
+      },
+    ],
     baseline: { enabled: true },
   }),
 )
@@ -77,7 +89,7 @@ export class GuardSmoke extends plugin {
     if (!globalThis[Symbol.for("yunzai.guard.context.v1")]) return
     setTimeout(async () => {
       try {
-        fs.mkdirSync("data/guard-smoke", { recursive: true })
+        fs.readFileSync(${JSON.stringify(probeFile)}, "utf8")
         say("files", "ok")
       } catch (error) {
         say("files", error.code)
