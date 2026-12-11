@@ -2,6 +2,16 @@
 
 本项目遵循[语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [1.8.0](https://github.com/Admilkk/yunzai-guard/compare/v1.7.0...v1.8.0) (2026-12-12)
+
+### ✨ 新功能
+
+* **pm2:** Linux ARM64 支持自动接管 PM2。发布包包含经架构和摘要校验的 `process-identity`。([4616939](https://github.com/Admilkk/yunzai-guard/commit/4616939939654ad3ba4810fbed92257574aabfef))
+
+### 🐛 问题修复
+
+* **pm2:** Inspector 端点探测超时时停止尝试激活，保留已有端点。([4616939](https://github.com/Admilkk/yunzai-guard/commit/4616939939654ad3ba4810fbed92257574aabfef))
+
 ## [1.7.0](https://github.com/Admilkk/yunzai-guard/compare/v1.6.2...v1.7.0) (2026-12-10)
 
 
