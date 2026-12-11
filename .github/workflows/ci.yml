@@ -69,6 +69,9 @@ jobs:
           GUARD_TEST_LINUX_PLUGIN_COMPAT: "1"
           GUARD_TEST_LINUX_PLUGIN_DEPENDENCIES: ${{ runner.temp }}/guard-plugin-compat/package.json
         run: |
+          # bare-fs 4.10.0 is advertised in npm metadata but its tarball returns 404.
+          mkdir -p "$RUNNER_TEMP/guard-plugin-compat"
+          printf '%s\n' '{"private":true,"overrides":{"bare-fs":"4.9.0"}}' > "$GUARD_TEST_LINUX_PLUGIN_DEPENDENCIES"
           npm install --prefix "$RUNNER_TEMP/guard-plugin-compat" --ignore-scripts --no-audit --no-fund systeminformation@5.31.6 puppeteer-core@24.22.0
           export GUARD_TEST_BROWSER="$(command -v google-chrome || command -v chromium)"
           test -n "$GUARD_TEST_BROWSER"
