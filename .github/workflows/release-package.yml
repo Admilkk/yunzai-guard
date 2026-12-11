@@ -104,7 +104,23 @@ jobs:
             $result = $LASTEXITCODE
             $summary = @(Get-Content -LiteralPath $raw | Where-Object { $_ -match '^(?:not )?ok [123] - [a-zA-Z0-9 ,/-]+\s*$|^# (?:tests|pass|fail|skipped|cancelled) \d+\s*$|^# (?:TCP|BOUNDARY): \{["a-zA-Z0-9_{}:;, ]+\}\s*$' })
             $summary | Write-Output
-            if ($result -or ($summary -notcontains '# pass 3') -or ($summary -notcontains '# skipped 0') -or ($summary -notcontains '# fail 0')) { throw "$test did not pass all three cases" }
+            if ($result -or ($summary -notcontains '# pass 3') -or ($summary -notcontains '# skipped 0') -or ($summary -notcontains '# fail 0')) {
+              Get-Content -LiteralPath $raw | ForEach-Object {
+                if ($_ -match '(windows-(?:packed-boundaries|tcp-acceptance)\.mjs|sandbox/windows\.js):(\d+):(\d+)') {
+                  Write-Output ('Failure location: {0}:{1}:{2}' -f $Matches[1], $Matches[2], $Matches[3])
+                }
+                if ($_ -match "^\s+(failureType|code|operator):\s*'([A-Za-z0-9_]+)'\s*$") {
+                  Write-Output ('Failure {0}: {1}' -f $Matches[1], $Matches[2])
+                }
+                if ($_ -match '(own broker crash driver did not finish|the owned original broker must have really exited|recovered own AppContainer did not become ready|cancelledByParent|test timed out)') {
+                  Write-Output ('Failure reason: ' + $Matches[1])
+                }
+                if ($_ -match '^\s+(actual|expected):\s+(?:''?)(\d+|true|false|null)(?:''?)\s*$') {
+                  Write-Output ('Failure {0}: {1}' -f $Matches[1], $Matches[2])
+                }
+              }
+              throw "$test did not pass all three cases"
+            }
           }
       - name: Publish only the verified files from the explicit main dispatch
         id: publish
