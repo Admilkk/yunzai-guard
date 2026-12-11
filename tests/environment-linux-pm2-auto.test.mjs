@@ -7,6 +7,7 @@ import { createHash } from "node:crypto"
 import { promisify } from "node:util"
 import { fileURLToPath } from "node:url"
 import test from "node:test"
+import { M } from "../dist/shared/messages.js"
 import { createEnvironmentFixture, snapshot, until, waitScopeGone } from "./environment-fixture.mjs"
 
 const execute = promisify(execFile)
@@ -66,7 +67,7 @@ function assertNoPreload(row) {
 
 function guardEvents(text) {
   return text.split("\n").flatMap(line => {
-    const marker = "[Yunzai Guard PM2] "
+    const marker = `${M.pm2.preloadTag} `
     const index = line.indexOf(marker)
     const payload = index < 0 ? "" : line.slice(index + marker.length).trim()
     return payload.startsWith("{") ? [JSON.parse(payload)] : []
@@ -214,8 +215,9 @@ for (const mode of modes)
           ),
         )
         assert.equal(Object.keys(fixture.expectedHashes).length, 47)
-        const home = path.join(fixture.runRoot, "pm2-home")
-        for (const directory of ["", "logs", "pids", "modules"])
+        // Unix socket paths must fit sun_path, even when the checkout is nested deeply.
+        const home = fs.mkdtempSync(path.join(os.tmpdir(), "guard-pm2-"))
+        for (const directory of ["logs", "pids", "modules"])
           fs.mkdirSync(path.join(home, directory), { recursive: true })
         fs.writeFileSync(path.join(home, "module_conf.json"), "{}\n")
         fs.writeFileSync(path.join(home, "touch"), "test-owned\n")
@@ -264,6 +266,15 @@ for (const mode of modes)
         let daemonProcess, daemon, daemonExecEnvironment, daemonRuntimeEnvironment
         let unrelated, unrelatedIdentity, unrelatedExecEnvironment, residentRuntimeEnvironment
         let failure, cleanup, cleanupFailure, initialHandoff
+        context.after(() => {
+          if (fs.existsSync(daemonLog)) {
+            const evidence = path.join(fixture.runRoot, "pm2-home")
+            fs.mkdirSync(evidence, { recursive: true })
+            fs.copyFileSync(daemonLog, path.join(evidence, "pm2.log"))
+          }
+          if (cleanup?.confirmed) fs.rmSync(home, { recursive: true, force: true })
+          else context.diagnostic(`Private PM2 home preserved for diagnosis: ${home}`)
+        })
         const capture = pid => {
           const scope = snapshot(pid)
           for (const value of scope) observed.set(`${value.pid}:${value.start}`, value)
@@ -320,8 +331,8 @@ for (const mode of modes)
               maxBuffer: 4 * 1024 * 1024,
             })
             return result.stdout.trim()
-          } catch {
-            throw new Error(`Private PM2 ${args[0]} command failed`)
+          } catch (error) {
+            throw new Error(`Private PM2 ${args[0]} command failed`, { cause: error })
           }
         }
         const list = async () => JSON.parse(await pm2(["jlist"]))

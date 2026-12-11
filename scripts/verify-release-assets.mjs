@@ -187,15 +187,18 @@ export async function verifyReleaseAssets(directory, version) {
         const image = member(archive, native)
         elf(image, ix ? 183 : 62)
         assert.equal(sha(image), item.sha256)
+        const helper = identity.artifacts.find(
+          item => item.platform === "linux" && item.architecture === arch,
+        )
+        const helperFile = "native/process-identity/" + helper.file
+        assert.ok(
+          executable.has("yunzai-guard/" + helperFile),
+          "missing Linux identity executable bits",
+        )
+        const helperImage = member(archive, helperFile)
+        elf(helperImage, ix ? 183 : 62)
+        assert.equal(sha(helperImage), helper.sha256)
       }
-      const helper = identity.artifacts.find(
-        item => item.platform === "linux" && item.architecture === "x64",
-      )
-      const native = "native/process-identity/" + helper.file
-      assert.ok(executable.has("yunzai-guard/" + native), "missing Linux identity executable bits")
-      const image = member(archive, native)
-      elf(image, 62)
-      assert.equal(sha(image), helper.sha256)
     }
   }
   return receipt

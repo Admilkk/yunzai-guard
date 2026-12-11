@@ -1,6 +1,6 @@
 name: Compatibility
 
-# 没有真机或不便在开发机上运行的环境：macOS 普通启动、Windows 与 Linux 上的 PM2 5.x。
+# 在多个系统、架构和 PM2 版本上执行接管冒烟。
 on:
   workflow_dispatch:
   push:
@@ -30,6 +30,9 @@ jobs:
           - name: Linux PM2 5.0.0
             os: ubuntu-latest
             pm2: 5.0.0
+          - name: Linux ARM64 PM2 6.0.14
+            os: ubuntu-24.04-arm
+            pm2: 6.0.14
     steps:
       - uses: actions/checkout@v5
       - uses: actions/setup-node@v5

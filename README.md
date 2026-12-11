@@ -35,7 +35,7 @@ git clone --depth=1 -b release https://github.com/Admilkk/yunzai-guard.git ./plu
 
 `release` 分支是编译好的发布版，免编译即可使用。之后直接发送 `#guard更新`、在控制台点“立即更新”，或在插件目录 `git pull` 都能更新。Windows 首次启动会下载并校验固定版本的 Node 运行时。
 
-Linux ARM64 和 Windows 11 ARM64 均支持直接启动 Guard。Linux 使用匹配架构的静态 bubblewrap；Windows ARM64 使用固定 SHA-256 的 ARM64 Node 和对应的进程身份辅助器。ARM64 不开放已有 PM2 daemon 的旧 Inspector 自动接管。详见 [ARM64 支持与验证边界](docs/ARM64.md)。
+Linux ARM64 和 Windows 11 ARM64 均支持直接启动 Guard。Linux 使用匹配架构的静态 bubblewrap；Windows ARM64 使用固定 SHA-256 的 ARM64 Node 和对应的进程身份辅助器。Linux ARM64 也支持 PM2 自动接管，临时 Inspector 激活要求通过身份核验的官方 ARM64 Node。Windows ARM64 的 PM2 自动接管尚未开放。详见 [ARM64 支持与验证边界](docs/ARM64.md)。
 
 <details><summary>也可以下载发布包</summary>
 

@@ -83,6 +83,8 @@ pm2 reload config/pm2.yaml --only TRSS-Yunzai
 
 Windows PM2 仍须使用通过身份核验的官方 x64 Node `24.22.1`。Guard 不会自动重启或更换共享 daemon 的解释器；`doctor` 准备好私有副本也不代表现有 daemon 已满足条件，避免影响其他 PM2 应用。
 
+Linux ARM64 上，首次接管需要启动临时 Inspector 时，PM2 daemon 须使用 Node.js 官方 `v24.22.1` Linux ARM64（glibc）归档中的可执行文件。Guard 核验 daemon 实际运行的 ELF 和 SHA-256。终端中的 `node --version` 只能说明当前终端的 Node 版本。参见 [ARM64 支持](ARM64.md)。
+
 后续启动先确认旧工作进程及其系统范围退出，再允许新一代启动。身份或退出条件不能确认时拒绝继续，`resume` 不能解除 daemon 层的身份失败。
 
 PM2 开启 `autorestart` 时，Guard CLI `stop` 可能被外层拉起，持久停止应使用 `pm2 stop <目标 ID>`。熔断宿主仍可能显示 PM2 `online`，应同时检查 Guard `status`。
@@ -90,6 +92,8 @@ PM2 开启 `autorestart` 时，Guard CLI `stop` 可能被外层拉起，持久�
 ### Inspector 条件
 
 首次接管按需使用本机 Inspector，不暂停 daemon。仅支持默认或 loopback 调试配置；已存在的适用端点保留，本次创建的临时端点应在交接前关闭并核验。
+
+已有端点的探测超时或响应不可确认时，Guard 会停止尝试激活，避免误关闭原有调试端点。
 
 此处仅指 PM2 daemon；受控 Guard 宿主和工作进程要求 Inspector 关闭。不要为目标应用设置 `--inspect` 等调试启动参数，工作进程也不能通过 JS 调试接口重新开启调试。
 

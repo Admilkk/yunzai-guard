@@ -9,7 +9,16 @@ import { performance } from "node:perf_hooks"
 
 const self = fileURLToPath(import.meta.url)
 const [role, helper, name, output] = process.argv.slice(2)
-const nodeSha = "569128f3066ac7be59b10b9a0adef708def642ee37cbf9d560a9bdb68f872108"
+const nodeProfiles = {
+  x64: {
+    sha: "569128f3066ac7be59b10b9a0adef708def642ee37cbf9d560a9bdb68f872108",
+    id: "node24.22.1-linux-x64-musl-569128",
+  },
+  arm64: {
+    sha: "c8c5721679d8d1a09e9987e345d5f9a64899bb85f7a384783ba8a93e6e62348a",
+    id: "node24.22.1-linux-arm64-glibc-c8c572",
+  },
+}
 const sha = file => createHash("sha256").update(fs.readFileSync(file)).digest("hex")
 const cases = [
   "qualified-sigusr1",
@@ -40,9 +49,9 @@ function ownChild(executable, args, options) {
 }
 if (role === "all") {
   assert.equal(process.platform, "linux")
-  assert.equal(process.arch, "x64")
+  assert.ok(Object.hasOwn(nodeProfiles, process.arch))
   assert.equal(process.getuid(), 1000)
-  assert.equal(sha(process.execPath), nodeSha)
+  assert.equal(sha(process.execPath), nodeProfiles[process.arch].sha)
   fs.mkdirSync(output, { recursive: false })
   const results = []
   for (const item of cases) {
@@ -186,8 +195,9 @@ if (role === "all") {
     assert.equal(refused.result, "refused-before-action")
     assert.deepEqual(await exited, { code: 0, signal: null })
   } else if (name === "expired-deadline") {
-    const ready = await send("open-inspector-parent", { sessionBudgetMs: 3000 })
-    assert.equal(ready.type, "inspector-parent-ready")
+    // Allow time to hash the qualified Node image before exercising a partial frame.
+    const ready = await send("open-inspector-parent", { sessionBudgetMs: 15000 })
+    assert.equal(ready.type, "inspector-parent-ready", JSON.stringify(ready))
     const bad = {
       protocol: 1,
       sessionNonce: nonce,
@@ -217,6 +227,8 @@ if (role === "all") {
       const extra = { parentBindingToken: ready.parentBindingToken }
       if (name === "qualified-sigusr1") {
         assert.equal(ready.activationAvailable, true)
+        assert.equal(ready.activationProfile.id, nodeProfiles[process.arch].id)
+        assert.equal(ready.activationProfile.architecture, process.arch)
         assert.equal(ready.activationProfile.verification, "qualified-target-image")
         const action = await send("activate-inspector-once", extra)
         assert.equal(action.result, "native-action-completed")

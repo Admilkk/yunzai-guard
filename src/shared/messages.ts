@@ -643,6 +643,7 @@ const messages = {
     listenerCandidates: "直接父进程监听端口候选过多",
     discoveryEmpty: "Inspector 发现响应为空",
     discoveryLimit: "Inspector 发现响应超限",
+    discoveryUnconfirmed: "无法确认 PM2 是否已有 Inspector 端点，已停止尝试激活",
     disconnectTimeout: "PM2 Inspector 断开超时",
     runtimeRejected: "PM2 Inspector 拒绝了 Runtime 操作",
     sessionClosed: "PM2 Inspector 会话已关闭",

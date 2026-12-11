@@ -41,7 +41,11 @@ for (let at = 0; at < args.length; at++) {
     options[key] = args[++at]
   } else throw new Error(`Unsupported argument ${arg}`)
 }
-const targetsExpected = ["win32-x64", "win32-arm64", "linux-x64"]
+const linuxTargets = {
+  "linux-x64": { architecture: "x64", triple: "x86_64-linux-musl", machine: 62 },
+  "linux-arm64": { architecture: "arm64", triple: "aarch64-linux-musl", machine: 183 },
+}
+const targetsExpected = ["win32-x64", "win32-arm64", ...Object.keys(linuxTargets)]
 if (!["all", ...targetsExpected].includes(options.target)) throw new Error("Unsupported target")
 function ordinary(file) {
   const st = fs.lstatSync(file)
@@ -313,7 +317,10 @@ if (!options.build) {
       "arm64",
     )
   }
-  if (options.target === "all" || options.target === "linux-x64") {
+  const buildLinuxTargets = Object.entries(linuxTargets).filter(
+    ([target]) => options.target === "all" || options.target === target,
+  )
+  if (buildLinuxTargets.length) {
     const zig = path.resolve(
       options.zig ??
         path.join(
@@ -326,55 +333,63 @@ if (!options.build) {
     const version = run(zig, ["version"], "zig-version", output)
     if (fs.readFileSync(path.join(output, "zig-version.stdout.txt"), "utf8").trim() !== "0.16.0")
       throw new Error("Zig version mismatch")
-    const directory = path.join(bundle, "bin", "linux-x64")
-    fs.mkdirSync(directory, { recursive: true })
-    const file = path.join(directory, "process-identity")
     const env = {
       ...process.env,
       ZIG_GLOBAL_CACHE_DIR: path.join(output, "zig-global-cache"),
       ZIG_LOCAL_CACHE_DIR: path.join(output, "zig-local-cache"),
     }
-    const receipt = run(
-      zig,
-      [
-        "cc",
-        "-target",
-        "x86_64-linux-musl",
-        "-std=c11",
-        "-O2",
-        "-static",
-        "-Werror",
-        "-Wall",
-        "-Wextra",
-        "-Wno-unused-function",
-        path.join(bundle, "linux_identity.c"),
-        "-o",
+    for (const [target, { architecture, triple, machine }] of buildLinuxTargets) {
+      const directory = path.join(bundle, "bin", target)
+      fs.mkdirSync(directory, { recursive: true })
+      const file = path.join(directory, "process-identity")
+      const receipt = run(
+        zig,
+        [
+          "cc",
+          "-target",
+          triple,
+          "-std=c11",
+          "-O2",
+          "-static",
+          "-Werror",
+          "-Wall",
+          "-Wextra",
+          "-Wno-unused-function",
+          path.join(bundle, "linux_identity.c"),
+          "-o",
+          file,
+        ],
+        `zig-${target}`,
+        output,
+        env,
+      )
+      const bytes = fs.readFileSync(file)
+      if (
+        !bytes.subarray(0, 4).equals(Buffer.from([127, 69, 76, 70])) ||
+        bytes[4] !== 2 ||
+        bytes[5] !== 1 ||
+        bytes.readUInt16LE(18) !== machine
+      )
+        throw new Error(`Unexpected ELF target: ${target}`)
+      const phoff = Number(bytes.readBigUInt64LE(32)),
+        size = bytes.readUInt16LE(54),
+        count = bytes.readUInt16LE(56)
+      for (let i = 0; i < count; i++)
+        if (bytes.readUInt32LE(phoff + i * size) === 3)
+          throw new Error(`ELF must not require an interpreter: ${target}`)
+      add(
+        "linux",
         file,
-      ],
-      "zig-linux",
-      output,
-      env,
-    )
-    const bytes = fs.readFileSync(file)
-    if (
-      !bytes.subarray(0, 4).equals(Buffer.from([127, 69, 76, 70])) ||
-      bytes[4] !== 2 ||
-      bytes[5] !== 1 ||
-      bytes.readUInt16LE(18) !== 62
-    )
-      throw new Error("Unexpected ELF target")
-    const phoff = Number(bytes.readBigUInt64LE(32)),
-      size = bytes.readUInt16LE(54),
-      count = bytes.readUInt16LE(56)
-    for (let i = 0; i < count; i++)
-      if (bytes.readUInt32LE(phoff + i * size) === 3)
-        throw new Error("ELF must not require an interpreter")
-    add("linux", file, "elf-static", {
-      ...receipt,
-      compilerVersion: "0.16.0",
-      versionReceiptSha256: hash(path.join(output, "zig-version.receipt.json")),
-      versionExit: version.nativeExitCode,
-    })
+        "elf-static",
+        {
+          ...receipt,
+          compilerVersion: "0.16.0",
+          versionReceiptSha256: hash(path.join(output, "zig-version.receipt.json")),
+          versionExit: version.nativeExitCode,
+        },
+        architecture,
+      )
+    }
   }
   for (const name of sourceNames)
     if (hash(path.join(sourceRoot, name)) !== sources[name])

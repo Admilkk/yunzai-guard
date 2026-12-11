@@ -154,20 +154,38 @@ test("native Windows ARM64 update refuses an x64-only release before download", 
   assert.deepEqual(fs.readdirSync(target), [])
 })
 
-test("Linux ARM64 identity and 32-bit Windows runtime remain fail-closed", async t => {
+test("ARM64 native identity selects its ELF and refuses an x64 replacement", t => {
   platform(t, { platform: "linux", arch: "arm64" })
+  const source = path.join(root, "native/process-identity")
+  const bundle = temporary(t)
+  fs.cpSync(source, bundle, { recursive: true })
+  const file = resolveBundle({ bundleRoot: bundle }).executable
+  assert.equal(file, path.join(bundle, "bin/linux-arm64/process-identity"))
+  assert.equal(fs.readFileSync(file).readUInt16LE(18), 183)
+  const x64 = fs.readFileSync(path.join(bundle, "bin/linux-x64/process-identity"))
+  const manifestFile = path.join(bundle, "manifest.json")
+  const manifest = JSON.parse(fs.readFileSync(manifestFile, "utf8"))
+  const arm64 = manifest.artifacts.find(
+    item => item.platform === "linux" && item.architecture === "arm64",
+  )
+  fs.writeFileSync(file, x64)
+  arm64.sha256 = sha256(x64)
+  arm64.bytes = x64.length
+  fs.writeFileSync(manifestFile, JSON.stringify(manifest))
   assert.throws(
-    () => resolveBundle({ bundleRoot: root }),
+    () => resolveBundle({ bundleRoot: bundle }),
     error => error.code === "UNSUPPORTED_PLATFORM_OR_ARCH",
   )
-  Object.defineProperty(process, "platform", {
-    ...Object.getOwnPropertyDescriptor(process, "platform"),
-    value: "win32",
-  })
-  Object.defineProperty(process, "arch", {
-    ...Object.getOwnPropertyDescriptor(process, "arch"),
-    value: "arm",
-  })
+  manifest.artifacts = manifest.artifacts.filter(item => item !== arm64)
+  fs.writeFileSync(manifestFile, JSON.stringify(manifest))
+  assert.throws(
+    () => resolveBundle({ bundleRoot: bundle }),
+    error => error.code === "UNSUPPORTED_PLATFORM_OR_ARCH",
+  )
+})
+
+test("32-bit Windows runtime remains fail-closed", async t => {
+  platform(t, { platform: "win32", arch: "arm" })
   const download = t.mock.method(https, "get", () => {
     throw new Error("No download expected")
   })

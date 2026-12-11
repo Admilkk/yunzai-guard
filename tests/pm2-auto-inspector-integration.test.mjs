@@ -8,7 +8,13 @@ import test from "node:test"
 import { fileURLToPath, pathToFileURL } from "node:url"
 
 const supported = ["win32", "linux"].includes(process.platform)
-const hasNativeIdentity = process.arch === "x64"
+const hasNativeIdentity =
+  process.arch === "x64" || (process.platform === "linux" && process.arch === "arm64")
+const expectedErrors = {
+  missing: /Cannot find|not found|MODULE_NOT_FOUND/i,
+  badcap: /PM2 代理协议缺失或不兼容，未执行登记/,
+  "probe-timeout": /无法确认 PM2 是否已有 Inspector 端点/,
+}
 const dist = path.resolve(
   process.env.GUARD_TEST_PRIVATE_DIST ?? fileURLToPath(new URL("../dist", import.meta.url)),
 )
@@ -237,7 +243,7 @@ async function scenarioFixture(scenario, existing) {
   const { root, project, copiedDist, pm2Root, home } = fixture
   const sentinel = path.join(root, "old-register-called")
   const agentPath = path.join(copiedDist, "pm2", "agent-v2.js")
-  if (scenario === "missing") fs.unlinkSync(agentPath)
+  if (scenario !== "badcap") fs.unlinkSync(agentPath)
   else
     fs.writeFileSync(
       agentPath,
@@ -246,7 +252,7 @@ async function scenarioFixture(scenario, existing) {
   const childFile = path.join(root, "registration-child.mjs")
   fs.writeFileSync(
     childFile,
-    `import {registerCurrentPm2Application} from ${JSON.stringify(pathToFileURL(path.join(copiedDist, "pm2/auto.js")).href)};process.on('message',m=>{if(m?.type==='stop')process.exit(0)});process.once('disconnect',()=>process.exit(1));setTimeout(()=>process.exit(1),65000);let result;try{await registerCurrentPm2Application({root:${JSON.stringify(project)},launcherPath:${JSON.stringify(path.join(copiedDist, "launcher.js"))},shutdownTimeout:1000,startupTimeout:5000,requestRestart:true,bootstrapRedisPid:null});result={unexpectedSuccess:true}}catch(error){result={error:error.message,errorCode:error.code,errorResult:error.result}}process.send({type:'result',...result},()=>{});\n`,
+    `import {registerCurrentPm2Application} from ${JSON.stringify(pathToFileURL(path.join(copiedDist, "pm2/auto.js")).href)};${scenario === "probe-timeout" ? "const fetchImpl=globalThis.fetch;globalThis.fetch=(...args)=>{globalThis.fetch=fetchImpl;return Promise.reject(new DOMException('probe timed out','TimeoutError'))};" : ""}process.on('message',m=>{if(m?.type==='stop')process.exit(0)});process.once('disconnect',()=>process.exit(1));setTimeout(()=>process.exit(1),65000);let result;try{await registerCurrentPm2Application({root:${JSON.stringify(project)},launcherPath:${JSON.stringify(path.join(copiedDist, "launcher.js"))},shutdownTimeout:1000,startupTimeout:20000,requestRestart:true,bootstrapRedisPid:null});result={unexpectedSuccess:true}}catch(error){result={error:error.message,errorCode:error.code,errorResult:error.result}}process.send({type:'result',...result},()=>{});\n`,
   )
   const configFile = path.join(root, "case.json")
   fs.writeFileSync(
@@ -272,7 +278,7 @@ async function scenarioFixture(scenario, existing) {
 }
 
 for (const existing of [false, true])
-  for (const scenario of ["missing", "badcap"])
+  for (const scenario of existing ? ["missing", "badcap", "probe-timeout"] : ["missing", "badcap"])
     test(
       `real auto Inspector cleanup (${scenario} agent, ${existing ? "existing held" : "owned temporary"} endpoint)`,
       { skip: !supported, timeout: 90000 },
@@ -304,12 +310,7 @@ for (const existing of [false, true])
           )
           assert.equal(result.result.unexpectedSuccess, undefined)
           if (hasNativeIdentity) {
-            assert.match(
-              result.result.error,
-              scenario === "missing"
-                ? /Cannot find|not found|MODULE_NOT_FOUND/i
-                : /PM2 代理协议缺失或不兼容，未执行登记/,
-            )
+            assert.match(result.result.error, expectedErrors[scenario])
           } else {
             assert.equal(result.result.errorCode, "UNSUPPORTED_PLATFORM_OR_ARCH")
             assert.equal(result.result.errorResult, "refused-before-action")

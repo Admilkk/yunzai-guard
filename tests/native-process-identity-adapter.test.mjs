@@ -143,7 +143,9 @@ test("native birth fields remain exact decimal strings and reject legacy CIM tic
     assert.throws(() => api.parseNativeIdentity(invalid))
 })
 test("missing or unsupported native bundle refuses before any compiler or PID action", async () => {
-  const supported = ["win32", "linux"].includes(process.platform) && process.arch === "x64"
+  const supported =
+    (process.platform === "win32" && process.arch === "x64") ||
+    (process.platform === "linux" && ["x64", "arm64"].includes(process.arch))
   await assert.rejects(
     api
       .createNativeIdentityAdapter({ bundleRoot: path.join(stage, "missing") })

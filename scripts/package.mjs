@@ -88,10 +88,9 @@ function archive(directory, file) {
         /** Windows 文件模式不能反映 Linux 辅助程序的执行权限。 */
         onWriteEntry(entry) {
           if (
-            /^native\/bubblewrap\/bin\/linux-(x64|arm64)\/bwrap$/.test(
+            /^native\/(bubblewrap\/bin\/linux-(x64|arm64)\/bwrap|process-identity\/bin\/linux-(x64|arm64)\/process-identity)$/.test(
               entry.path.slice(base.length + 1),
-            ) ||
-            entry.path === `${base}/native/process-identity/bin/linux-x64/process-identity`
+            )
           )
             entry.stat.mode = 0o755
         },

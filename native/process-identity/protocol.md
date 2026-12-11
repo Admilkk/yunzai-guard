@@ -95,17 +95,18 @@ its own official executable SHA; that does not qualify a different daemon's full
 No privilege changes, Python, ptrace or numeric action fallback.
 
 Linux uses a held pidfd plus anchored proc/image/namespace descriptors, exact start ticks,
-actual getppid chain and actual daemon image SHA. The only x64 Node24.22.1 images are:
+actual getppid chain and actual daemon image SHA. The qualified Node 24.22.1 images are:
 
 | Actual held daemon ELF SHA256 | Fixed profile id |
 |---|---|
 | 569128f3066ac7be59b10b9a0adef708def642ee37cbf9d560a9bdb68f872108 | node24.22.1-linux-x64-musl-569128 |
 | e32e2d16081cf644f88392934288086e7662529d0d43277c34f7aad2207cfafb | node24.22.1-linux-x64-glibc-e32e2d |
+| c8c5721679d8d1a09e9987e345d5f9a64899bb85f7a384783ba8a93e6e62348a | node24.22.1-linux-arm64-glibc-c8c572 |
 
-Both select through the same held executable fd/full hash and unchanged-file checks;
-there is no version/path-only fallback. The glibc image is the official linux-x64
-archive binary (glibc>=2.28), separately qualified on Ubuntu24.04 with its actual
-loader/libraries, owned parent SIGUSR1, exact WS target PID and fresh native confirms.
+Each helper checks its ELF architecture, the full hash from the held executable fd,
+and unchanged-file identity. The glibc images are the official Node.js `linux-x64`
+and `linux-arm64` archive binaries. The x64 glibc profile was qualified on Ubuntu 24.04
+against the running image, including Inspector activation and target PID verification.
 That container qualification is not systemd/VM/PM2/business or host-reboot acceptance.
 Changing the table still requires qualification of the final rebuilt helper in both
 environments; a private single-image candidate does not qualify a later binary.
@@ -125,8 +126,9 @@ public child.kill(0) and never probes after a termination request; session close
 
 `native/process-identity/manifest.json` schema1 has `protocol:1`, `sources` (relative file
 SHA256), `artifacts` and `builds`. An artifact is exactly
-`{platform,architecture,file,sha256,bytes,format}` (win32/x64/pe-framework or
-linux/x64/elf-static). Paths are package-relative under `bin/`, regular non-linked files.
+`{platform,architecture,file,sha256,bytes,format}` (Windows x64 or ARM64 PE,
+or Linux x64 or ARM64 static ELF). Paths are package-relative under `bin/`,
+regular non-linked files.
 The native program embeds its fixed profile set; no request supplies a profile/path.
 Manifest also includes `profileSet:"node24.22.1-v1"`. Build metadata records source,
 compiler path/version/hash, arguments, target and output hash, not secrets.
