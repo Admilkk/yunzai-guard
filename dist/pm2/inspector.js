@@ -175,8 +175,9 @@ function listeners(pid, deadline) {
             if (match)
                 inodes.add(match[1]);
         }
-        catch {
-            /* 枚举期间 socket 可能已经关闭。 */
+        catch (error) {
+            if (error.code !== "ENOENT")
+                throw error;
         }
     }
     const result = [];
@@ -265,36 +266,57 @@ export function sameInspectorTarget(advertised, actual, wildcard) {
     }
 }
 /** 发现进程的 Inspector 调试目标。 */
-async function discover(pid, deadline) {
+async function discover(pid, deadline, requireConfirmedAbsence = false) {
     const owned = listeners(pid, deadline);
     if (owned.length > 32)
         throw new Error(M.pm2.listenerCandidates);
     let loopback;
+    let inconclusive = false;
     for (const listener of owned) {
-        const timeout = remaining(deadline, 800);
+        const timeout = remaining(deadline, 3000);
         try {
             const response = await fetch(`${origin(listener)}/json/list`, {
                 signal: AbortSignal.timeout(timeout),
                 redirect: "error",
             });
+            if (!response.ok) {
+                await response.body?.cancel();
+                if (response.status >= 500)
+                    inconclusive = true;
+                continue;
+            }
             const raw = await limitedBody(response);
-            const targets = JSON.parse(raw);
+            let targets;
+            try {
+                targets = JSON.parse(raw);
+            }
+            catch {
+                continue;
+            }
             if (!Array.isArray(targets))
                 continue;
             for (const target of targets) {
-                if (target.type !== "node" || typeof target.webSocketDebuggerUrl !== "string")
+                if (target?.type !== "node")
                     continue;
+                if (typeof target.webSocketDebuggerUrl !== "string") {
+                    inconclusive = true;
+                    continue;
+                }
                 const endpoint = normalizeInspectorEndpoint(target.webSocketDebuggerUrl, listener);
                 if (endpoint?.wildcard)
                     return endpoint;
                 if (endpoint)
                     loopback ??= endpoint;
+                else
+                    inconclusive = true;
             }
         }
         catch {
-            /* 不修改非 Inspector 监听器。 */
+            inconclusive = true;
         }
     }
+    if (requireConfirmedAbsence && !loopback && inconclusive)
+        throw new Error(M.pm2.discoveryUnconfirmed);
     return loopback;
 }
 /** 读取有大小上限的响应体。 */
@@ -414,7 +436,8 @@ export class ParentInspector {
             if (nativeParent.parent.pid !== proof.pid)
                 throw new Error(M.pm2.nativeParentDiffers);
             const observe = options.discover ?? discover;
-            let endpoint = await observe(proof.pid, deadline);
+            // 探测超时不能用作端点不存在的证据，也不能据此认领后续发现的端点。
+            let endpoint = await observe(proof.pid, deadline, true);
             if (endpoint?.wildcard)
                 throw new Error(M.pm2.existingWildcard);
             const opened = !endpoint;

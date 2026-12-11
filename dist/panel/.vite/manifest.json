@@ -1,6 +1,6 @@
 {
-  "_Advanced-t_e4eTc8.js": {
-    "file": "assets/Advanced-t_e4eTc8.js",
+  "_Advanced-Cso60UBr.js": {
+    "file": "assets/Advanced-Cso60UBr.js",
     "name": "Advanced",
     "imports": [
       "_rolldown-runtime-WkwZ5CU-.js",
@@ -45,8 +45,8 @@
       "_api-Dqneru8n.js"
     ]
   },
-  "_EventDetails-DC7YTfMl.js": {
-    "file": "assets/EventDetails-DC7YTfMl.js",
+  "_EventDetails-Blc_5YMI.js": {
+    "file": "assets/EventDetails-Blc_5YMI.js",
     "name": "EventDetails",
     "imports": [
       "_rolldown-runtime-WkwZ5CU-.js",
@@ -55,7 +55,7 @@
       "_labels-ChQGeV15.js",
       "_components-D8vcEoro.js",
       "_id-BdeErOn9.js",
-      "_RuleEditor-DoiRO2yM.js"
+      "_RuleEditor-C_mVPw2r.js"
     ]
   },
   "_Input-B3wcPVFt.js": {
@@ -67,8 +67,8 @@
       "_api-Dqneru8n.js"
     ]
   },
-  "_RuleEditor-DoiRO2yM.js": {
-    "file": "assets/RuleEditor-DoiRO2yM.js",
+  "_RuleEditor-C_mVPw2r.js": {
+    "file": "assets/RuleEditor-C_mVPw2r.js",
     "name": "RuleEditor",
     "imports": [
       "_rolldown-runtime-WkwZ5CU-.js",
@@ -174,7 +174,7 @@
     ]
   },
   "index.html": {
-    "file": "assets/index-CQ9Vmy5G.js",
+    "file": "assets/index-8lkvaLAf.js",
     "name": "index",
     "src": "index.html",
     "isEntry": true,
@@ -188,9 +188,9 @@
       "_id-BdeErOn9.js",
       "_input-DjCW17N-.js",
       "_motion-znUQ6-nD.js",
-      "_EventDetails-DC7YTfMl.js",
+      "_EventDetails-Blc_5YMI.js",
       "_navigation-B8D2KCCV.js",
-      "_RuleEditor-DoiRO2yM.js"
+      "_RuleEditor-C_mVPw2r.js"
     ],
     "dynamicImports": [
       "src/pages/Plugins.tsx",
@@ -206,7 +206,7 @@
     ]
   },
   "src/pages/Alerts.tsx": {
-    "file": "assets/Alerts-C7Is3EmD.js",
+    "file": "assets/Alerts-CEV2LZ_k.js",
     "name": "Alerts",
     "src": "src/pages/Alerts.tsx",
     "isDynamicEntry": true,
@@ -221,7 +221,7 @@
     ]
   },
   "src/pages/Audit.tsx": {
-    "file": "assets/Audit-pXfHhblH.js",
+    "file": "assets/Audit-Bob9zbPu.js",
     "name": "Audit",
     "src": "src/pages/Audit.tsx",
     "isDynamicEntry": true,
@@ -238,7 +238,7 @@
       "_popconfirm-BgEY8tuI.js",
       "_DownloadOutlined-BS-WeLWB.js",
       "_DeleteOutlined-DkVwyNPC.js",
-      "_EventDetails-DC7YTfMl.js",
+      "_EventDetails-Blc_5YMI.js",
       "_navigation-B8D2KCCV.js",
       "index.html"
     ]
@@ -257,7 +257,7 @@
     ]
   },
   "src/pages/Plugins.tsx": {
-    "file": "assets/Plugins-BhPxjC2X.js",
+    "file": "assets/Plugins-772TxCQ3.js",
     "name": "Plugins",
     "src": "src/pages/Plugins.tsx",
     "isDynamicEntry": true,
@@ -265,7 +265,7 @@
       "_rolldown-runtime-WkwZ5CU-.js",
       "_react-DCTAcUCH.js",
       "_api-Dqneru8n.js",
-      "_Advanced-t_e4eTc8.js",
+      "_Advanced-Cso60UBr.js",
       "_labels-ChQGeV15.js",
       "_Input-B3wcPVFt.js",
       "_components-D8vcEoro.js",
@@ -273,13 +273,13 @@
       "_segmented-DLAsI8Xt.js",
       "_input-DjCW17N-.js",
       "_motion-znUQ6-nD.js",
-      "_EventDetails-DC7YTfMl.js",
+      "_EventDetails-Blc_5YMI.js",
       "_navigation-B8D2KCCV.js",
       "index.html"
     ]
   },
   "src/pages/Policies.tsx": {
-    "file": "assets/Policies-CD8Nvalv.js",
+    "file": "assets/Policies-DF_kIWXF.js",
     "name": "Policies",
     "src": "src/pages/Policies.tsx",
     "isDynamicEntry": true,
@@ -294,12 +294,12 @@
       "_popconfirm-BgEY8tuI.js",
       "_DeleteOutlined-DkVwyNPC.js",
       "_ArrowUpOutlined-ynbEhgEj.js",
-      "_RuleEditor-DoiRO2yM.js",
+      "_RuleEditor-C_mVPw2r.js",
       "index.html"
     ]
   },
   "src/pages/Profiles.tsx": {
-    "file": "assets/Profiles-jqq0ADAc.js",
+    "file": "assets/Profiles-B2chioP9.js",
     "name": "Profiles",
     "src": "src/pages/Profiles.tsx",
     "isDynamicEntry": true,
@@ -315,7 +315,7 @@
     ]
   },
   "src/pages/Settings.tsx": {
-    "file": "assets/Settings-BKRA8kCJ.js",
+    "file": "assets/Settings-lhBItECd.js",
     "name": "Settings",
     "src": "src/pages/Settings.tsx",
     "isDynamicEntry": true,
@@ -323,7 +323,7 @@
       "_rolldown-runtime-WkwZ5CU-.js",
       "_react-DCTAcUCH.js",
       "_api-Dqneru8n.js",
-      "_Advanced-t_e4eTc8.js",
+      "_Advanced-Cso60UBr.js",
       "_labels-ChQGeV15.js",
       "_components-D8vcEoro.js",
       "_id-BdeErOn9.js",

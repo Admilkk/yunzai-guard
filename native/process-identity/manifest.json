@@ -4,10 +4,10 @@
   "profileSet": "node24.22.1-v1",
   "sources": {
     "WindowsIdentity.cs": "9f73ede23f4ad9667cfaf9d31c323cc4f8166368b31f3e4078c3f65d18debb6f",
-    "linux_identity.c": "bc16db5ca48f60e2cdc44be69b6e680f97cb0e76fe6c950fbfbea1d4393ee59d",
+    "linux_identity.c": "f77fdc956eaa768436176180f092a165bcf495e9e8979ff395c336ce10924df0",
     "native_json.h": "8b530b2ed95c722d7b6517cc66460daa49603c30d6e90921771e7382a9efaf6a",
     "native_sha256.h": "3cf7c4850c9e8ddd37e843ab1119a028bc688a560e7677083e73f03d1d977fef",
-    "protocol.md": "07c9355e0548cd893c8be7fe8388646d250255c29889ec6d07e3caaba6d0bb61",
+    "protocol.md": "6f0a6ef659b1e5c5843dfd8c5864592914a9e273ad3f3474c2f58024e6e67b4e",
     "NOTICE.txt": "eb6b2c5680572e18c4559658f03ca28588a654804fa026eefd9848ab5763ad9a",
     "WindowsLifecycle.cs": "b8ec243f3f99b76770d93841d9498a827e04460f83efc6c0ee1c15638aa05772"
   },
@@ -24,8 +24,8 @@
       "platform": "linux",
       "architecture": "x64",
       "file": "bin/linux-x64/process-identity",
-      "sha256": "f2eff8d1b45cb036ca6a857023aa21b9416339277b6243d48662ce6afba56b29",
-      "bytes": 1438760,
+      "sha256": "968e1af3a2048e5338f09ba0fc595c0189605cd26fd8fa0ccb80fd8d3b3ff842",
+      "bytes": 1439096,
       "format": "elf-static"
     },
     {
@@ -35,6 +35,14 @@
       "sha256": "251b1fb0f738d44f108cdfdbb0590d91f05ffbcc38f9b247bd73b1444b12f836",
       "bytes": 20480,
       "format": "pe-framework"
+    },
+    {
+      "platform": "linux",
+      "architecture": "arm64",
+      "file": "bin/linux-arm64/process-identity",
+      "sha256": "e74e5cd6f4e7ec47b9ed312a0e8c7de485c0c5cd3c78b4eacbdba759f9204f04",
+      "bytes": 1526160,
+      "format": "elf-static"
     }
   ],
   "builds": [
@@ -87,20 +95,20 @@
       "nativeExitCode": 0,
       "nativeSignal": null,
       "error": null,
-      "elapsedMs": 39541,
+      "elapsedMs": 57032,
       "compilerVersion": "0.16.0",
-      "versionReceiptSha256": "1dca1a6a84e351c250e5a0fa678ce897e9aa51ff891aaf307b622ebd36842657",
+      "versionReceiptSha256": "85d2736dc4a5f14ee40ffa4c5ca7f91288816d8e3ca1471c9c464733dc22b803",
       "versionExit": 0,
       "sourceSha256": {
         "WindowsIdentity.cs": "9f73ede23f4ad9667cfaf9d31c323cc4f8166368b31f3e4078c3f65d18debb6f",
-        "linux_identity.c": "bc16db5ca48f60e2cdc44be69b6e680f97cb0e76fe6c950fbfbea1d4393ee59d",
+        "linux_identity.c": "f77fdc956eaa768436176180f092a165bcf495e9e8979ff395c336ce10924df0",
         "native_json.h": "8b530b2ed95c722d7b6517cc66460daa49603c30d6e90921771e7382a9efaf6a",
         "native_sha256.h": "3cf7c4850c9e8ddd37e843ab1119a028bc688a560e7677083e73f03d1d977fef",
-        "protocol.md": "07c9355e0548cd893c8be7fe8388646d250255c29889ec6d07e3caaba6d0bb61",
+        "protocol.md": "ae60e4529bdb48eb4dc11e0e7b0dd261a49e7471d320ae96f7a1798e41f10324",
         "NOTICE.txt": "eb6b2c5680572e18c4559658f03ca28588a654804fa026eefd9848ab5763ad9a"
       },
       "output": "bin/linux-x64/process-identity",
-      "outputSha256": "f2eff8d1b45cb036ca6a857023aa21b9416339277b6243d48662ce6afba56b29"
+      "outputSha256": "968e1af3a2048e5338f09ba0fc595c0189605cd26fd8fa0ccb80fd8d3b3ff842"
     },
     {
       "executable": "dotnet.exe",
@@ -146,6 +154,42 @@
       },
       "output": "bin/win32-arm64/process-identity.exe",
       "outputSha256": "251b1fb0f738d44f108cdfdbb0590d91f05ffbcc38f9b247bd73b1444b12f836"
+    },
+    {
+      "executable": "zig.exe",
+      "executableSha256": "086ce9d47ba42f33a514e1a6e04eb1d4a8fa1d75e0868e0213caad447c91e864",
+      "args": [
+        "cc",
+        "-target",
+        "aarch64-linux-musl",
+        "-std=c11",
+        "-O2",
+        "-static",
+        "-Werror",
+        "-Wall",
+        "-Wextra",
+        "-Wno-unused-function",
+        "<build>/bundle/linux_identity.c",
+        "-o",
+        "<build>/bundle/bin/linux-arm64/process-identity"
+      ],
+      "nativeExitCode": 0,
+      "nativeSignal": null,
+      "error": null,
+      "elapsedMs": 54911,
+      "compilerVersion": "0.16.0",
+      "versionReceiptSha256": "85d2736dc4a5f14ee40ffa4c5ca7f91288816d8e3ca1471c9c464733dc22b803",
+      "versionExit": 0,
+      "sourceSha256": {
+        "WindowsIdentity.cs": "9f73ede23f4ad9667cfaf9d31c323cc4f8166368b31f3e4078c3f65d18debb6f",
+        "linux_identity.c": "f77fdc956eaa768436176180f092a165bcf495e9e8979ff395c336ce10924df0",
+        "native_json.h": "8b530b2ed95c722d7b6517cc66460daa49603c30d6e90921771e7382a9efaf6a",
+        "native_sha256.h": "3cf7c4850c9e8ddd37e843ab1119a028bc688a560e7677083e73f03d1d977fef",
+        "protocol.md": "ae60e4529bdb48eb4dc11e0e7b0dd261a49e7471d320ae96f7a1798e41f10324",
+        "NOTICE.txt": "eb6b2c5680572e18c4559658f03ca28588a654804fa026eefd9848ab5763ad9a"
+      },
+      "output": "bin/linux-arm64/process-identity",
+      "outputSha256": "e74e5cd6f4e7ec47b9ed312a0e8c7de485c0c5cd3c78b4eacbdba759f9204f04"
     }
   ]
 }

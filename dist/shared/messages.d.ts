@@ -608,6 +608,7 @@ declare const messages: {
         listenerCandidates: string;
         discoveryEmpty: string;
         discoveryLimit: string;
+        discoveryUnconfirmed: string;
         disconnectTimeout: string;
         runtimeRejected: string;
         sessionClosed: string;
@@ -1487,6 +1488,7 @@ export declare const M: {
         listenerCandidates: string;
         discoveryEmpty: string;
         discoveryLimit: string;
+        discoveryUnconfirmed: string;
         disconnectTimeout: string;
         runtimeRejected: string;
         sessionClosed: string;

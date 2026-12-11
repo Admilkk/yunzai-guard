@@ -1,5 +1,6 @@
 #define _GNU_SOURCE
 /* Inspector 父进程专用会话，不接受调用方指定的 PID、路径或信号。 */
+#include <elf.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <inttypes.h>
@@ -17,16 +18,29 @@
 #include "native_json.h"
 #include "native_sha256.h"
 
-#if !defined(__linux__) || !defined(__x86_64__)
-#error Only the qualified Linux x86_64 target is supported.
+#if !defined(__linux__) || __BYTE_ORDER__ != __ORDER_LITTLE_ENDIAN__ || __SIZEOF_POINTER__ != 8
+#error The helper requires 64-bit little-endian Linux.
+#endif
+#if defined(__x86_64__)
+#define NODE_ARCH "x64"
+#define NODE_ELF_MACHINE EM_X86_64
+#elif defined(__aarch64__)
+#define NODE_ARCH "arm64"
+#define NODE_ELF_MACHINE EM_AARCH64
+#else
+#error Unsupported Linux target.
 #endif
 _Static_assert(SIGUSR1>0 && SIGUSR1<=64,"SIGUSR1 must fit proc status masks");
 #define FRAME_BYTES 65536
 #define MAX_BUDGET 2147483647ULL
 typedef struct { const char *sha256, *id; } QualifiedImage;
 static const QualifiedImage qualified_images[] = {
+#if NODE_ELF_MACHINE == EM_X86_64
   {"569128f3066ac7be59b10b9a0adef708def642ee37cbf9d560a9bdb68f872108", "node24.22.1-linux-x64-musl-569128"},
   {"e32e2d16081cf644f88392934288086e7662529d0d43277c34f7aad2207cfafb", "node24.22.1-linux-x64-glibc-e32e2d"}
+#else
+  {"c8c5721679d8d1a09e9987e345d5f9a64899bb85f7a384783ba8a93e6e62348a", "node24.22.1-linux-arm64-glibc-c8c572"}
+#endif
 };
 static const char *qualified_image_profile(const char *digest) {
   for(size_t i=0;i<sizeof(qualified_images)/sizeof(qualified_images[0]);i++)
@@ -94,7 +108,8 @@ static int relation_unchanged(void) {
   return getppid()==session.caller.pid&&process_unchanged(&session.caller)&&process_unchanged(&session.parent)&&session.caller.ppid==session.parent.pid&&session.parent.start<=session.caller.start;
 }
 static const char *exact_image(Process *p) {
-  unsigned char elf[64];if(pread(p->exefd,elf,sizeof(elf),0)!=(ssize_t)sizeof(elf)||memcmp(elf,"\177ELF",4)||elf[4]!=2||elf[5]!=1||elf[18]!=62||elf[19]!=0)return 0;
+  Elf64_Ehdr elf;
+  if(pread(p->exefd,&elf,sizeof(elf),0)!=(ssize_t)sizeof(elf)||memcmp(elf.e_ident,ELFMAG,SELFMAG)||elf.e_ident[EI_CLASS]!=ELFCLASS64||elf.e_ident[EI_DATA]!=ELFDATA2LSB||elf.e_machine!=NODE_ELF_MACHINE)return NULL;
   GuardSha256 s;sha_init(&s);unsigned char buf[65536];off_t offset=0;
   for(;;){if(!budget_live())return 0;ssize_t n=pread(p->exefd,buf,sizeof(buf),offset);if(n<0&&errno==EINTR)continue;if(n<0)return 0;if(!n)break;sha_update(&s,buf,(size_t)n);offset+=n;}
   char digest[65];sha_final(&s,digest);struct stat after;
@@ -172,7 +187,7 @@ int main(int argc,char **argv) {
       session.opened=1;session.profile=exact_image(&session.parent);session.unavailable=session.profile?activation_gate():"UNSUPPORTED_NODE_PROFILE";session.activation=session.unavailable==NULL;
       if(!budget_live()){refuse("DEADLINE","refused-before-action",0);exit_code=3;break;}
       header("inspector-parent-ready");printf(",\"parentBindingToken\":\"%s\",\"caller\":",session.binding);identity(&session.caller);printf(",\"parent\":");identity(&session.parent);printf(",\"activationAvailable\":%s",session.activation?"true":"false");
-      if(session.activation)printf(",\"activationProfile\":{\"id\":\"%s\",\"platform\":\"linux\",\"architecture\":\"x64\",\"verification\":\"qualified-target-image\",\"inspectorActivation\":\"linux-held-pidfd-sigusr1-under-trusted-stable-handler\"}",session.profile);
+      if(session.activation)printf(",\"activationProfile\":{\"id\":\"%s\",\"platform\":\"linux\",\"architecture\":\"" NODE_ARCH "\",\"verification\":\"qualified-target-image\",\"inspectorActivation\":\"linux-held-pidfd-sigusr1-under-trusted-stable-handler\"}",session.profile);
       else printf(",\"unavailableReason\":\"%s\"",session.unavailable);if(!flush_reply()){exit_code=2;break;}continue;
     }
     if(!strcmp(command,"activate-inspector-once")){

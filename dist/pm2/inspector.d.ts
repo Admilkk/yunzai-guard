@@ -16,7 +16,7 @@ export interface ParentInspectorOptions {
     /** 仅供宿主使用的适配器；不根据客体数据帧或进程标签创建。 */
     nativeIdentity?: NativeIdentityAdapter;
     /** 仅提供端点观察接口；激活始终由原生父进程会话负责。 */
-    discover?: (pid: number, deadline: InspectorDeadline) => Promise<InspectorEndpoint | undefined>;
+    discover?: typeof discover;
 }
 /** 创建 Inspector 操作的截止时间。 */
 export declare function inspectorDeadline(budgetMs: number): InspectorDeadline;
@@ -58,6 +58,8 @@ export declare function assertParentProof(proof: ParentProof, home: string | und
 export declare function normalizeInspectorEndpoint(advertised: string, listener: Listener): InspectorEndpoint | null;
 /** 判断宣告端点与实际监听是否为同一目标。 */
 export declare function sameInspectorTarget(advertised: string, actual: string, wildcard: boolean): boolean;
+/** 发现进程的 Inspector 调试目标。 */
+declare function discover(pid: number, deadline: InspectorDeadline, requireConfirmedAbsence?: boolean): Promise<InspectorEndpoint | undefined>;
 export declare class ParentInspector {
     private socket;
     private endpointUrl;

@@ -7,7 +7,7 @@ export { hashFile } from "../shared/hash.js";
 /** 定位并校验当前平台的原生身份辅助程序。 */
 export function resolveBundle(options) {
     const target = `${process.platform}-${process.arch}`;
-    if (!["win32-x64", "win32-arm64", "linux-x64"].includes(target))
+    if (!["win32-x64", "win32-arm64", "linux-x64", "linux-arm64"].includes(target))
         fail("UNSUPPORTED_PLATFORM_OR_ARCH", "refused-before-action");
     const root = fs.realpathSync.native(options.bundleRoot ?? fileURLToPath(new URL("../../native/process-identity", import.meta.url)));
     const regular = (relative) => {
@@ -79,8 +79,20 @@ export function resolveBundle(options) {
             fs.closeSync(file);
         }
     }
-    if (process.platform === "linux")
+    if (process.platform === "linux") {
+        const header = Buffer.alloc(20);
+        const fd = fs.openSync(executable, "r");
+        try {
+            if (fs.readSync(fd, header, 0, header.length, 0) !== header.length ||
+                header.toString("hex", 0, 6) !== "7f454c460201" ||
+                header.readUInt16LE(18) !== (process.arch === "arm64" ? 183 : 62))
+                fail("UNSUPPORTED_PLATFORM_OR_ARCH");
+        }
+        finally {
+            fs.closeSync(fd);
+        }
         fs.accessSync(executable, fs.constants.X_OK);
+    }
     return { root, executable };
 }
 //# sourceMappingURL=bundle.js.map
