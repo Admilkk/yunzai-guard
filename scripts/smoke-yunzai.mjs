@@ -57,7 +57,16 @@ fs.mkdirSync(stateDir, { recursive: true })
 fs.writeFileSync(
   path.join(stateDir, "settings.json"),
   JSON.stringify({
-    rules: [{ id: "smoke-files", plugin: "guard-smoke", kind: "filesystem", action: "deny" }],
+    // Allow module loading; the probe exercises the filesystem rule through mkdirSync.
+    rules: [
+      {
+        id: "smoke-files",
+        plugin: "guard-smoke",
+        kind: "filesystem",
+        operation: "fs.mkdirSync",
+        action: "deny",
+      },
+    ],
     baseline: { enabled: true },
   }),
 )
